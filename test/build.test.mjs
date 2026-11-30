@@ -1,0 +1,35 @@
+// The one-file builds (gameFuseFull.js / .min.js, at the root and in V3) carry the current
+// multiplayer client and load as plain <script>s. Run `npm run build` if these fail.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+const START = '/* ---- GameFuse Multiplayer (V3/gameFuseMultiplayer.js, added by `npm run build`) ---- */';
+const END = '/* ---- end of GameFuse Multiplayer ---- */';
+
+for (const file of ['gameFuseFull.js', 'V3/gameFuseFull.js']) {
+  test(`${file} has the current multiplayer client`, () => {
+    const text = read(file);
+    const section = text.slice(text.indexOf(START) + START.length, text.indexOf(END)).trim();
+    assert.ok(text.includes(START) && text.includes(END), 'has the multiplayer section');
+    assert.equal(section, read('V3/gameFuseMultiplayer.js').replace(/^﻿/, '').trim(), 'out of date: run npm run build');
+  });
+}
+
+for (const file of ['gameFuseFull.js', 'gameFuseFull.min.js', 'V3/gameFuseFull.js', 'V3/gameFuseFull.min.js']) {
+  test(`${file} loads as a script and has the SDK and GameFuseMultiplayer`, () => {
+    const context = vm.createContext({ console, fetch, WebSocket, URL, TextEncoder, TextDecoder, AbortController, setTimeout, clearTimeout });
+    vm.runInContext(read(file), context, { filename: file });
+    const found = vm.runInContext(`({
+      sdk: typeof GameFuse + typeof GameFuseUser,
+      multiplayer: typeof GameFuseMultiplayer + typeof GameFuseRoom,
+      roundTrip: GameFuseMsgpack.decode(GameFuseMsgpack.encode({ a: [1, 'x', null] })),
+    })`, context);
+    assert.equal(found.sdk, 'functionfunction');
+    assert.equal(found.multiplayer, 'functionfunction');
+    assert.deepEqual(JSON.parse(JSON.stringify(found.roundTrip)), { a: [1, 'x', null] });
+  });
+}

@@ -1,0 +1,16 @@
+{
+  "name": "game-fuse-js",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The GameFuse JavaScript SDK: sign-in, user data, leaderboards, stores, and realtime multiplayer.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 \"test/*.test.mjs\"",
+    "build": "node scripts/build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

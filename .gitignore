@@ -4,3 +4,4 @@
 
 # ignore JetBrains auto-generated files
 .idea/
+node_modules/

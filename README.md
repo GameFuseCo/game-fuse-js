@@ -370,6 +370,118 @@ LeaderboardEntryCleared(message, hasError)
 ```
 
 
+## Multiplayer
+
+GameFuse runs realtime multiplayer rooms for your game: matchmaking queues, private rooms with a 6-character code, and reconnecting after a dropped connection. Your game's own server-side logic (the "room code") runs on GameFuse's servers; this SDK is the client side.
+
+The multiplayer client is `V3/gameFuseMultiplayer.js`. It is also included in `gameFuseFull.js` / `gameFuseFull.min.js`, so the script tag from Getting Started already has it. It has no dependencies: it uses the browser's (or Node 22+'s) `WebSocket` and `fetch`.
+
+```
+<!-- already included in gameFuseFull.min.js; on its own: -->
+<script src="https://cdn.jsdelivr.net/gh/game-fuse/game-fuse-js@main/V3/gameFuseMultiplayer.js"></script>
+```
+
+In Node 22 or later (or with a bundler):
+
+```
+const { GameFuseMultiplayer } = require('./V3/gameFuseMultiplayer.js');
+// or: import { GameFuseMultiplayer } from './V3/gameFuseMultiplayer.js';
+```
+
+### Joining a room
+
+```
+const mp = new GameFuseMultiplayer({ gameId: 'Your Game ID Here', gameToken: 'your Game Token Here' });
+// After GameFuse.setUpGame(...) has finished you can leave them out: new GameFuseMultiplayer()
+
+// Who is playing: a guest (made once, then remembered in this browser) ...
+await mp.signInAsGuest();
+// ... or the player who signed in with GameFuse.signIn / GameFuse.signUp:
+// mp.useToken();                     // uses GameFuseUser.CurrentUser's authentication token
+// mp.useToken(authenticationToken);  // or any GameFuse authentication token
+
+// After a page reload, get back into the room this tab was in; otherwise join one.
+const room = (await mp.resume()) ?? (await mp.joinQueue('1v1', { clientVersion: '1' }));
+
+console.log(room.code, room.me);    // the room's code, and { id, name, seat }
+
+room.on('players', (players) => drawPlayerList(players));   // [{ id, name, seat, connected }]
+room.on('message', (type, data) => handleMessage(type, data));
+room.on('reconnecting', () => showSpinner());
+room.on('reconnected', () => hideSpinner());
+room.on('closed', (reason, detail) => showMenu(reason));
+
+room.send('move', { x: 1, y: 2 });
+room.leave();
+```
+
+Other ways in:
+
+```
+const room = await mp.createRoom({ clientVersion: '1' });          // a private room: share room.code
+const room = await mp.createRoom('superpong', { clientVersion: '1' }); // ... running a game mode's room code
+const room = await mp.joinRoom('K7Q2XZ', { clientVersion: '1' });  // join a friend's room by code
+mp.leaveQueue();                                                    // stop waiting in joinQueue
+```
+
+The options object you pass when joining reaches your room code as `player.options`.
+
+A join that fails rejects with an `Error`; `error.code` says why when the server gave a reason: `'no_match'` (nobody else was found in time), `'rejected'` (your room code's `findRoom` turned the player away), `'cancelled'` (after `mp.leaveQueue()`), `'busy'` (the game is at its usage limit). Joining before `signInAsGuest()` / `useToken()` throws an error that says so.
+
+### Events
+
+| Event | Arguments | When |
+|---|---|---|
+| `message` | `(type, data)` | Your room code sent this player a message. Messages that arrive before you add a listener are kept and given to the first one. |
+| `players` | `(players)` | Someone joined, left, dropped or came back. A listener added later gets the latest list at once. |
+| `reconnecting` | `()` | The connection dropped; the client is getting back in by itself (`room.send` does nothing meanwhile). |
+| `reconnected` | `()` | Back in the room. |
+| `closed` | `(reason, detail)` | The player is out of the room for good. `reason` is `'left'` (room.leave()), `'ended'` (room code called `room.end`), `'kicked'` (`detail` is the reason room code gave), `'lost'` (could not reconnect in time), `'error'` (the server closed the room) or `'no_match'`. |
+
+`room.on(event, listener)` returns a function that removes the listener. Messages are at most 4 KB and at most 60 a second per player. Pass `{ autoReconnect: false }` to the constructor to get `closed` (`'lost'`) at once instead of reconnecting.
+
+### Uploading your room code
+
+Room code is a JavaScript file that runs on GameFuse's servers. Upload it with the `gamefuse` command line tool:
+
+```
+npm i -g gamefuse
+gamefuse multiplayer init --game-name pong   # makes a folder with starter room code for your game
+gamefuse multiplayer deploy                  # run inside that folder: uploads the room code and makes it live
+```
+
+### Multiplayer docs
+
+- Overview: https://docs.gamefuse.co/Multiplayer/overview/
+- Quick start: https://docs.gamefuse.co/Multiplayer/quick%20start/
+- Room code reference: https://docs.gamefuse.co/Multiplayer/room%20code%20reference/
+- Connection drops and rejoining: https://docs.gamefuse.co/Multiplayer/connection%20drops%20and%20rejoining/
+
+## AI coding tools (MCP)
+
+GameFuse has an MCP server, so AI coding tools (Claude Code, Cursor, Windsurf, VS Code and others) can read the GameFuse docs, change game settings, and upload and run multiplayer room code for you. See https://docs.gamefuse.co/Multiplayer/mcp%20server/ and https://docs.gamefuse.co/Multiplayer/for%20ai%20coding%20agents/.
+
+Make an MCP key in the GameFuse dashboard (Account settings), then, with Claude Code, put it in place of `gfmcp_...`:
+
+```
+claude mcp add --transport http gamefuse https://gamefuse.co/mcp --header "Authorization: Bearer gfmcp_..."
+```
+
+## Running the tests
+
+The multiplayer tests use Node's built-in test runner (Node 22 or later) and the GameFuse multiplayer test stack from the `game-fuse-rails` repo (a fake GameFuse API plus the real multiplayer host). With `game-fuse-rails` checked out next to this repo and its `multiplayer/node_modules` installed:
+
+```
+npm test
+```
+
+If `game-fuse-rails/multiplayer` is somewhere else, point the tests at it: `GAMEFUSE_MULTIPLAYER_DIR=/path/to/game-fuse-rails/multiplayer npm test`. The tests start the stack on ports 3191 (API) and 2691 (multiplayer host) and stop it when they finish.
+
+After changing `V3/gameFuseMultiplayer.js`, rebuild the one-file builds with `npm install && npm run build` (the tests check that `gameFuseFull.js` is up to date).
+
+The older browser test pages for the rest of the SDK are in `V3/test_scripts`.
+
+
 ## Class Methods
 
 Check each model below for a list of methods and attributes.
@@ -428,4 +540,21 @@ getUsername();
 getScore();
 getLeaderboardName();
 getExtraAttributes();
+
+###GameFuseMultiplayer.js
+new GameFuseMultiplayer({ gameId, gameToken, apiUrl, autoReconnect });  // all optional after GameFuse.setUpGame
+signInAsGuest();                    // async
+useToken(string authenticationToken = GameFuseUser.CurrentUser's token);
+joinQueue(string queue, object options = {});            // async, resolves with a GameFuseRoom
+createRoom(string gameMode = "default", object options = {}); // async, resolves with a GameFuseRoom
+joinRoom(string code, object options = {});              // async, resolves with a GameFuseRoom
+leaveQueue();
+resume();                           // async, resolves with a GameFuseRoom or null
+
+###GameFuseRoom (from GameFuseMultiplayer)
+code;                               // the room's 6-character code
+me;                                 // { id, name, seat }
+on(string event, function listener);   // 'message' | 'players' | 'reconnecting' | 'reconnected' | 'closed'; returns a remover
+send(string type, any data);
+leave();
 ```
