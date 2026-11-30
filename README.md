@@ -454,6 +454,7 @@ gamefuse multiplayer deploy                  # run inside that folder: uploads t
 
 - Overview: https://docs.gamefuse.co/Multiplayer/overview/
 - Quick start: https://docs.gamefuse.co/Multiplayer/quick%20start/
+- Client reference: https://docs.gamefuse.co/Multiplayer/browser%20client/
 - Room code reference: https://docs.gamefuse.co/Multiplayer/room%20code%20reference/
 - Connection drops and rejoining: https://docs.gamefuse.co/Multiplayer/connection%20drops%20and%20rejoining/
 
