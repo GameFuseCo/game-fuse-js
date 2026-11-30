@@ -1,19 +1,25 @@
 # Game Fuse Javascript
 Use Game Fuse Javascript in your JS Game project to easily add authenticaion, user data, leaderboards, in game stores and more all without writing and hosting any servers, or writing any API code. Its never been easier to store your data online! Game Fuse is always free for hobby and small indie projects. With larger usage there are metered usage fees.
 
+## What's new
+
+- **Realtime multiplayer:** `GameFuseMultiplayer` is built into `gameFuseFull.min.js`. It covers matchmaking queues, private rooms with a 6-character code, messages both ways and reconnecting after a drop. Your game logic runs on GameFuse's servers. See [Multiplayer](#multiplayer) below and the [docs](https://docs.gamefuse.co/Multiplayer/overview/).
+- **AI coding tools (MCP):** connect Claude Code, Cursor and others to your GameFuse games. See [AI coding tools (MCP)](#ai-coding-tools-mcp).
+- **Docs:** everything is at https://docs.gamefuse.co.
+
 ## Getting Started
 The first step of integrating GameFuse with your project, is to make an account at https://www.gamefuse.co.
 After creating your account, add your first game and note the ID and API Token.
-With this setup, you can now connect via your game client. Check the most recently updated docs at: https://www.gamefuse.co/pages/docs.
+With this setup, you can now connect via your game client. Check the most recently updated docs at: https://docs.gamefuse.co.
 
 ### PixiJs, BabylonJs, etc
 If your game engine has an editable HTML file, you can paste the following in the <head> tag of the HTML document:
 ```
-<script src="https://cdn.jsdelivr.net/gh/game-fuse/game-fuse-js@main/gameFuseFull.min.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/GameFuseCo/game-fuse-js@main/gameFuseFull.min.js"></script>
 ```
 
 ### Playcanvas
-Playcanvas has a different method, in your scene, go to the settings wheel on the top bar, then click on "external scripts" on the left panel that is opened, then paste the following in a new enty: "https://cdn.jsdelivr.net/gh/game-fuse/game-fuse-js@main/gameFuseFull.min.js". This effectivly does the same thing as the prior method on build. If you would like to see an example in action, check out https://playcanvas.com/editor/scene/1799045
+Playcanvas has a different method, in your scene, go to the settings wheel on the top bar, then click on "external scripts" on the left panel that is opened, then paste the following in a new enty: "https://cdn.jsdelivr.net/gh/GameFuseCo/game-fuse-js@main/gameFuseFull.min.js". This effectivly does the same thing as the prior method on build. If you would like to see an example in action, check out https://playcanvas.com/editor/scene/1799045
 
 
 ## Connecting to Game Fuse
@@ -378,7 +384,7 @@ The multiplayer client is `V3/gameFuseMultiplayer.js`. It is also included in `g
 
 ```
 <!-- already included in gameFuseFull.min.js; on its own: -->
-<script src="https://cdn.jsdelivr.net/gh/game-fuse/game-fuse-js@main/V3/gameFuseMultiplayer.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/GameFuseCo/game-fuse-js@main/V3/gameFuseMultiplayer.js"></script>
 ```
 
 In Node 22 or later (or with a bundler):
