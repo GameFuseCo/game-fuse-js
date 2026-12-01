@@ -4,6 +4,7 @@ Use Game Fuse Javascript in your JS Game project to easily add authenticaion, us
 ## What's new
 
 - **Realtime multiplayer:** `GameFuseMultiplayer` is built into `gameFuseFull.min.js`. It covers matchmaking queues, private rooms with a 6-character code, messages both ways and reconnecting after a drop. Your game logic runs on GameFuse's servers. See [Multiplayer](#multiplayer) below and the [docs](https://docs.gamefuse.co/Multiplayer/overview/).
+- **Catch errors:** one line, `GameFuse.catchErrors()`, sends your game's errors to the Errors tab of your game on the GameFuse dashboard. See [Catch errors](#catch-errors).
 - **AI coding tools (MCP):** connect Claude Code, Cursor and others to your GameFuse games. See [AI coding tools (MCP)](#ai-coding-tools-mcp).
 - **Docs:** everything is at https://docs.gamefuse.co.
 
@@ -464,6 +465,49 @@ gamefuse multiplayer deploy                  # run inside that folder: uploads t
 - Room code reference: https://docs.gamefuse.co/Multiplayer/room%20code%20reference/
 - Connection drops and rejoining: https://docs.gamefuse.co/Multiplayer/connection%20drops%20and%20rejoining/
 
+## Catch errors
+
+GameFuse collects your game's errors so you can see them in the **Errors** tab of your game on the GameFuse dashboard, grouped, graphed and searchable, with an email when a new error shows up. Turn it on with one line at the start of your game:
+
+```
+GameFuse.catchErrors();
+GameFuse.setUpGame(gameId, gameToken, callback);
+```
+
+It can be called before `setUpGame` has finished; errors wait until the game id and token are known. Options (all optional):
+
+```
+GameFuse.catchErrors({
+    release: "1.0.3",             // your game's version, shown with each error
+    captureConsoleErrors: true,   // also send console.error(...) calls (default false)
+});
+```
+
+Send one yourself (an `Error` or a message, plus any details you want to see with it). This works without `catchErrors()`, but needs `setUpGame`:
+
+```
+try {
+    loadLevel(2);
+} catch (error) {
+    GameFuse.sendError(error, { scene: "Level2" });
+}
+GameFuse.sendError("Save file was empty");
+```
+
+What gets caught:
+
+- uncaught errors (`window` `'error'`) and unhandled promise rejections (`'unhandledrejection'`), as level `exception`;
+- `GameFuse.sendError(...)`, as level `error`;
+- `console.error(...)`, as level `error`, only with `captureConsoleErrors: true`.
+
+Each error comes with the page URL, browser and OS (from the user agent), your `release`, and the signed-in GameFuse player, if there is one.
+
+How it is sent: each error is first saved in `localStorage` (key `gamefuse_errors_<gameId>`), then sent in a batch about 2 seconds later. If it could not be sent (the player was offline, or the page was closed first), it is sent the next time the game calls `catchErrors()`, marked as from the last session. At most 50 errors are kept waiting, at most 30 are sent a minute, and the same error at most 5 times a minute. The error catcher never throws into your game and never reports its own failures.
+
+It is in `gameFuseFull.js` / `gameFuseFull.min.js`. With the separate files, add `V3/gameFuseErrors.js` after `V3/gameFuseUser.js` and `V3/gameFuse.js`.
+
+Docs: https://docs.gamefuse.co/Errors/overview/ (all docs: https://docs.gamefuse.co/).
+
 ## AI coding tools (MCP)
 
 GameFuse has an MCP server, so AI coding tools (Claude Code, Cursor, Windsurf, VS Code and others) can read the GameFuse docs, change game settings, and upload and run multiplayer room code for you. See https://docs.gamefuse.co/Multiplayer/mcp%20server/ and https://docs.gamefuse.co/Multiplayer/for%20ai%20coding%20agents/.
@@ -484,7 +528,9 @@ npm test
 
 If `game-fuse-rails/multiplayer` is somewhere else, point the tests at it: `GAMEFUSE_MULTIPLAYER_DIR=/path/to/game-fuse-rails/multiplayer npm test`. The tests start the stack on ports 3191 (API) and 2691 (multiplayer host) and stop it when they finish.
 
-After changing `V3/gameFuseMultiplayer.js`, rebuild the one-file builds with `npm install && npm run build` (the tests check that `gameFuseFull.js` is up to date).
+The error catcher's tests (`test/errors.test.mjs`) need nothing else: they use a small fake errors endpoint on localhost. Run only them with `node --test test/errors.test.mjs`.
+
+After changing `V3/gameFuseErrors.js` or `V3/gameFuseMultiplayer.js`, rebuild the one-file builds with `npm install && npm run build` (the tests check that `gameFuseFull.js` is up to date).
 
 The older browser test pages for the rest of the SDK are in `V3/test_scripts`.
 
@@ -533,6 +579,8 @@ getStoreItems() //Gets all store items (your library)
 signIn(string email, string password, Action < string, bool > callback = null);
 signUp(string email, string password, string password_confirmation, string username, Action < string, bool > callback = null);
 getLeaderboard(int limit, bool onePerUser, string LeaderboardName, Action < string, bool > callback = null); //Retrieves leaderboard for one specific Leaderboard Name
+catchErrors({ release, captureConsoleErrors });  // send uncaught errors to the dashboard's Errors tab
+sendError(Error or string errorOrMessage, object context = undefined);
 
 
 ###GameFuseStoreItem.js

@@ -1,5 +1,5 @@
 // The one-file builds (gameFuseFull.js / .min.js, at the root and in V3) carry the current
-// multiplayer client and load as plain <script>s. Run `npm run build` if these fail.
+// error catcher and multiplayer client and load as plain <script>s. Run `npm run build` if these fail.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,6 +19,18 @@ for (const file of ['gameFuseFull.js', 'V3/gameFuseFull.js']) {
   });
 }
 
+const ERRORS_START = '/* ---- GameFuse Errors (V3/gameFuseErrors.js, added by `npm run build`) ---- */';
+const ERRORS_END = '/* ---- end of GameFuse Errors ---- */';
+
+for (const file of ['gameFuseFull.js', 'V3/gameFuseFull.js']) {
+  test(`${file} has the current error catcher`, () => {
+    const text = read(file);
+    assert.ok(text.includes(ERRORS_START) && text.includes(ERRORS_END), 'has the errors section');
+    const section = text.slice(text.indexOf(ERRORS_START) + ERRORS_START.length, text.indexOf(ERRORS_END)).trim();
+    assert.equal(section, read('V3/gameFuseErrors.js').replace(/^﻿/, '').trim(), 'out of date: run npm run build');
+  });
+}
+
 for (const file of ['gameFuseFull.js', 'gameFuseFull.min.js', 'V3/gameFuseFull.js', 'V3/gameFuseFull.min.js']) {
   test(`${file} loads as a script and has the SDK and GameFuseMultiplayer`, () => {
     const context = vm.createContext({ console, fetch, WebSocket, URL, TextEncoder, TextDecoder, AbortController, setTimeout, clearTimeout });
@@ -26,10 +38,12 @@ for (const file of ['gameFuseFull.js', 'gameFuseFull.min.js', 'V3/gameFuseFull.j
     const found = vm.runInContext(`({
       sdk: typeof GameFuse + typeof GameFuseUser,
       multiplayer: typeof GameFuseMultiplayer + typeof GameFuseRoom,
+      errors: typeof GameFuseErrors + typeof GameFuse.catchErrors + typeof GameFuse.sendError,
       roundTrip: GameFuseMsgpack.decode(GameFuseMsgpack.encode({ a: [1, 'x', null] })),
     })`, context);
     assert.equal(found.sdk, 'functionfunction');
     assert.equal(found.multiplayer, 'functionfunction');
+    assert.equal(found.errors, 'functionfunctionfunction');
     assert.deepEqual(JSON.parse(JSON.stringify(found.roundTrip)), { a: [1, 'x', null] });
   });
 }

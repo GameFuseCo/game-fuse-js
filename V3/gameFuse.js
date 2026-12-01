@@ -52,6 +52,17 @@ class GameFuse {
         this.Instance.verboseLogging = _verboseLogging;
     }
 
+    // Sends the game's uncaught errors to the Errors tab on the GameFuse dashboard (needs gameFuseErrors.js,
+    // which is in gameFuseFull.js / .min.js). Can be called before setUpGame has finished.
+    static catchErrors(options = {}) {
+        if (typeof GameFuseErrors !== "undefined") return GameFuseErrors.catchErrors(options);
+    }
+
+    // Sends one error (an Error or a message) yourself, with optional extra details. Needs setUpGame.
+    static sendError(errorOrMessage, context = undefined) {
+        if (typeof GameFuseErrors !== "undefined") GameFuseErrors.sendError(errorOrMessage, context);
+    }
+
     static Log(log) {
         if (this.getVerboseLogging()) {
             console.log(`%c ${log}`, `color=green`);
