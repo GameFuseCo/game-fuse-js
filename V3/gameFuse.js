@@ -21,7 +21,15 @@ class GameFuse {
     }
 
     static getBaseURL() {
-        return ENV?.baseUrl || "https://gamefuse.co/api/v3";
+        if (this._baseUrl) return this._baseUrl;
+        // ENV comes from an optional environment.js (used by this repo's own test pages). Most games don't have it.
+        if (typeof ENV !== "undefined" && ENV?.baseUrl) return ENV.baseUrl;
+        return "https://gamefuse.co/api/v3";
+    }
+
+    // Point the SDK at another GameFuse server (for example a local one while testing). Pass nothing to go back.
+    static setBaseURL(baseUrl = undefined) {
+        this._baseUrl = baseUrl ? String(baseUrl).replace(/\/+$/, "") : undefined;
     }
 
     static getGameId() {
@@ -158,7 +166,9 @@ class GameFuse {
             ));
             
             // figure out if this is coming from oauth - if so, sign them in.
-            let tempOauthTransferToken = new URLSearchParams(window.location.search).get('temp_oauth_transfer_token');
+            let tempOauthTransferToken = typeof window !== "undefined" && window.location
+                ? new URLSearchParams(window.location.search).get('temp_oauth_transfer_token')
+                : null;
             if(tempOauthTransferToken){
                 GameFuse.signIn(null, null, callback, tempOauthTransferToken);
             } else {
@@ -242,7 +252,7 @@ class GameFuse {
     }
 
     async signUpRoutine(email, password, password_confirmation, username, callback = undefined) {
-        console.log("GameFuse Sign Up: " + email);
+        this.Log("GameFuse Sign Up: " + email);
         if (GameFuse.getGameId() == null)
             throw new GameFuseException("Please set up your game with GameFuse.SetUpGame before signing up users");
 
@@ -260,7 +270,7 @@ class GameFuse {
                 body: form
             });
             if (GameFuseUtilities.RequestIsSuccessful(response)) {
-                console.log("GameFuse Sign Up Success: " + email);
+                this.Log("GameFuse Sign Up Success: " + email);
 
                 GameFuse.resetGlobalVariables();
                 let currentUser = GameFuseUser.CurrentUser;
@@ -275,15 +285,21 @@ class GameFuse {
 
                 currentUser.isNewUser = response.data.is_new_user;
 
+                GameFuseJsonHelper.setFullUserData(response.data, currentUser);
+
                 // add the current user to the UserCache
                 GameFuseUser.UserCache[currentUser.getID()] = currentUser;
+
+                await GameFuseUtilities.HandleCallback(response, "User has been signed up successfully", callback, true);
             } else {
-                console.log("GameFuse Sign Up Failure: " + email);
-                await GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "User could not sign up: " + response.error, callback, false);
+                this.Log("GameFuse Sign Up Failure: " + email);
+                let reason = typeof response.data === "string" ? response.data : JSON.stringify(response.data);
+                if (reason.includes("has already been taken")) reason = "Username or email already taken";
+                await GameFuseUtilities.HandleCallback(response, "User could not sign up: " + reason, callback, false);
             }
         } catch (error) {
             console.error("GameFuse Sign Up Error: " + error);
-            if (callback !== null)
+            if (callback != null)
                 callback("An unknown error occurred: " + error, true);
         }
     }
@@ -307,7 +323,7 @@ class GameFuse {
                 throw new GameFuseException("Please set up your game with GameFuse.SetUpGame before modifying users");
             }
 
-            const parameters = "?limit=" + limit.toString() + "&one_per_user=" + onePerUser.toString() + "&leaderboard_name=" + LeaderboardName.toString();
+            const parameters = "?limit=" + limit.toString() + "&one_per_user=" + (onePerUser === true || String(onePerUser).toLowerCase() === "true" ? "True" : "False") + "&leaderboard_name=" + LeaderboardName.toString();
             const url = GameFuse.getBaseURL() + "/games/" + GameFuse.getGameId() + "/leaderboard_entries" + parameters;
 
             const response = await GameFuseUtilities.processRequest(url, {
@@ -329,7 +345,7 @@ class GameFuse {
                         storeItem.username,
                         parseInt(storeItem.score),
                         storeItem.leaderboard_name,
-                        storeItem.extra_attributes,
+                        storeItem.metadata ?? storeItem.extra_attributes,
                         parseInt(storeItem.game_user_id),
                         storeItem.created_at
                     ));
@@ -339,7 +355,7 @@ class GameFuse {
             GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Leaderboard recieved", callback, true);
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false);
         }
     }
 

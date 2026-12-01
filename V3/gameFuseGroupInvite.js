@@ -72,7 +72,7 @@ class GameFuseGroupInvite {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -119,7 +119,7 @@ class GameFuseGroupInvite {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 

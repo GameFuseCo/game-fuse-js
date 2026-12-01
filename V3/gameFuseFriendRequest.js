@@ -56,7 +56,7 @@ class GameFuseFriendRequest { // ==> refers to the Friendship rails model
             )
         } catch (error) {
             console.log(error)
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -92,7 +92,7 @@ class GameFuseFriendRequest { // ==> refers to the Friendship rails model
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -152,7 +152,7 @@ class GameFuseFriendRequest { // ==> refers to the Friendship rails model
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 }

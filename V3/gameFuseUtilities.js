@@ -1,11 +1,21 @@
-﻿class GameFuseUtilities {
+﻿// Thrown when the SDK is used before it is ready (for example before GameFuse.setUpGame).
+class GameFuseException extends Error {
+    constructor(message) {
+        super(message);
+        this.name = "GameFuseException";
+    }
+}
+
+class GameFuseUtilities {
     static async HandleCallback(response, responseMessage, callback = undefined, success=true) {
         try {
             if (!success){
-                callback(responseMessage,true)
+                if (callback != null)
+                    callback(responseMessage,true)
             }
-            else if (response == null && callback != null) {
-                callback(responseMessage, true)
+            else if (response == null) {
+                if (callback != null)
+                    callback(responseMessage, true)
             }
             else if (response.status >= 400) {
                 console.error(`Request (${response.url}) had error: ` + response.data);
@@ -40,7 +50,13 @@
         const response = await fetch(url, options);
         let data;
         if (GameFuseUtilities.RequestIsSuccessful(response)) {
-            data = await response.json();
+            // most answers are JSON; a few (deleting a user, for one) are plain text or empty
+            const text = await response.text();
+            try {
+                data = text === "" ? {} : JSON.parse(text);
+            } catch {
+                data = text;
+            }
         } else {
             data = await response.text();
         }

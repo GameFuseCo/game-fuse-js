@@ -1,5 +1,5 @@
-// The one-file builds (gameFuseFull.js / .min.js, at the root and in V3) carry the current
-// error catcher and multiplayer client and load as plain <script>s. Run `npm run build` if these fail.
+// The one-file builds (gameFuseFull.js / .min.js, at the root and in V3) are made from the V3 source
+// files, carry every class and load as plain <script>s. Run `npm run build` if these fail.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -39,11 +39,31 @@ for (const file of ['gameFuseFull.js', 'gameFuseFull.min.js', 'V3/gameFuseFull.j
       sdk: typeof GameFuse + typeof GameFuseUser,
       multiplayer: typeof GameFuseMultiplayer + typeof GameFuseRoom,
       errors: typeof GameFuseErrors + typeof GameFuse.catchErrors + typeof GameFuse.sendError,
+      social: [typeof GameFuseFriendRequest, typeof GameFuseChat, typeof GameFuseMessage, typeof GameFuseGroup, typeof GameFuseGroupInvite, typeof GameFuseGroupJoinRequest, typeof GameFuseGameRound, typeof GameFuseJsonHelper].join(),
+      baseUrl: GameFuse.getBaseURL(),
       roundTrip: GameFuseMsgpack.decode(GameFuseMsgpack.encode({ a: [1, 'x', null] })),
     })`, context);
     assert.equal(found.sdk, 'functionfunction');
     assert.equal(found.multiplayer, 'functionfunction');
     assert.equal(found.errors, 'functionfunctionfunction');
+    assert.equal(found.social, Array(8).fill('function').join(), 'friends, chat, groups and game rounds are in the file');
+    assert.equal(found.baseUrl, 'https://gamefuse.co/api/v3', 'works without environment.js');
     assert.deepEqual(JSON.parse(JSON.stringify(found.roundTrip)), { a: [1, 'x', null] });
   });
 }
+
+test('the built files match the V3 sources (run `npm run build` if this fails)', async () => {
+  const { build } = await import('../scripts/build.mjs');
+  const files = await build();
+  for (const dir of ['', 'V3/']) {
+    for (const [name, text] of Object.entries(files)) assert.equal(read(dir + name), text, `${dir}${name} is out of date`);
+  }
+});
+
+test('require() of the one-file build gives every class', async () => {
+  const { createRequire } = await import('node:module');
+  const sdk = createRequire(import.meta.url)('../gameFuseFull.js');
+  for (const name of ['GameFuse', 'GameFuseUser', 'GameFuseGroup', 'GameFuseChat', 'GameFuseGameRound', 'GameFuseFriendRequest', 'GameFuseErrors', 'GameFuseMultiplayer']) {
+    assert.equal(typeof sdk[name], 'function', name);
+  }
+});

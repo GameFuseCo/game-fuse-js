@@ -83,6 +83,10 @@ class GameFuseGameRound {
 
             let allowedKeys = ['gameType', 'gameUserID', 'metadata', 'startTime', 'endTime', 'multiplayer', 'multiplayerGameRoundID', 'place', 'score'];
             let requiredKeys = ['gameType', 'gameUserID']
+            // a round is for the signed-in player unless told otherwise
+            if (createOptions.gameUserID == null) {
+                createOptions = { ...createOptions, gameUserID: (otherUserObj || GameFuseUser.CurrentUser).getID() };
+            }
             let actualKeys = Object.keys(createOptions);
 
             let notAllowedKeys = actualKeys.filter(key => !allowedKeys.includes(key));
@@ -130,7 +134,7 @@ class GameFuseGameRound {
 
                 userToModify.gameRounds.unshift(createdGameRound);
 
-                if(createOptions.multiplayerGameRoundID){
+                if(createOptions.multiplayerGameRoundID && originalMultiplayerRound){
                     // this means that we are adding a player to an existing multiplayer round object,
                     // so we must update the rankings attribute on the original multiplayer round to include this new player.
                     originalMultiplayerRound.rankings = createdGameRound.rankings;
@@ -145,7 +149,7 @@ class GameFuseGameRound {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -228,7 +232,7 @@ class GameFuseGameRound {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -264,11 +268,53 @@ class GameFuseGameRound {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    // Loads the signed-in player's game rounds (newest first, 100 a page) into GameFuseUser.CurrentUser.getGameRounds().
+    // options: { gameType, page }. Both are optional.
+    static async downloadGameRounds(callback = undefined, options = {}) {
+        try {
+            let currentUser = GameFuseUser.CurrentUser;
+            const query = new URLSearchParams();
+            if (options.gameType) query.set('game_type', options.gameType);
+            if (options.page) query.set('page', String(options.page));
+            const url = `${GameFuse.getBaseURL()}/game_rounds${query.toString() ? `?${query}` : ''}`;
+
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'GET',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                }
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log('GameFuseGameRound downloadGameRounds success');
+                const rounds = response.data.game_rounds.map(roundData => GameFuseJsonHelper.convertJsonToGameRound(roundData));
+                if (options.page && options.page > 1) {
+                    currentUser.gameRounds.push(...rounds);
+                } else {
+                    currentUser.gameRounds = rounds;
+                }
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? 'Game rounds received!' : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
     static buildRankings(apiData) {
+        if (apiData == null) return [];
         return apiData.map(rankingData => {
             return {
                 score: rankingData.score,

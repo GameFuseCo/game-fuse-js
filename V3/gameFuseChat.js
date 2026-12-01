@@ -91,7 +91,7 @@ class GameFuseChat {
 
         } catch (error) {
             console.log(error)
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -134,7 +134,7 @@ class GameFuseChat {
             )
         } catch (error) {
             console.log(error)
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -174,7 +174,41 @@ class GameFuseChat {
             )
         } catch (error) {
             console.log(error)
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    // Loads the signed-in player's newest chats (with their newest messages) into
+    // GameFuseUser.CurrentUser.getDirectChats() and getGroupChats(). Call it after sign in and whenever
+    // you want to check for new messages.
+    static async downloadChats(callback = undefined) {
+        try {
+            let currentUser = GameFuseUser.CurrentUser;
+            const url = GameFuse.getBaseURL() + `/chats/page/1`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'GET',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                }
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log("GameFuseChat downloadChats success");
+                currentUser.directChats = response.data.direct_chats.map(chatJson => GameFuseJsonHelper.convertJsonToChat(chatJson));
+                currentUser.groupChats = response.data.group_chats.map(chatJson => GameFuseJsonHelper.convertJsonToChat(chatJson));
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? 'Chats received!' : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error)
+            GameFuseUtilities.HandleCallback(undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -219,7 +253,7 @@ class GameFuseChat {
             )
         } catch (error) {
             console.log(error)
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 }

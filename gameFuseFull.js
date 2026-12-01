@@ -1,3 +1,7 @@
+// GameFuse JavaScript SDK, one-file build. Made by `npm run build` from the files in V3/. Do not edit by hand.
+
+/* ---- V3/gameFuse.js ---- */
+// V3
 class GameFuse {
     static request;
 
@@ -7,6 +11,7 @@ class GameFuse {
         this.name = "";
         this.description = "";
         this.verboseLogging = false;
+        this.authenticationCompleteCallback = undefined; // gets set via GameFuse.setAuthenticationCompleteCallback(callback);
         this.store = [];
         this.leaderboardEntries = [];
     }
@@ -19,7 +24,15 @@ class GameFuse {
     }
 
     static getBaseURL() {
-        return "https://gamefuse.co/api/v1";
+        if (this._baseUrl) return this._baseUrl;
+        // ENV comes from an optional environment.js (used by this repo's own test pages). Most games don't have it.
+        if (typeof ENV !== "undefined" && ENV?.baseUrl) return ENV.baseUrl;
+        return "https://gamefuse.co/api/v3";
+    }
+
+    // Point the SDK at another GameFuse server (for example a local one while testing). Pass nothing to go back.
+    static setBaseURL(baseUrl = undefined) {
+        this._baseUrl = baseUrl ? String(baseUrl).replace(/\/+$/, "") : undefined;
     }
 
     static getGameId() {
@@ -38,16 +51,27 @@ class GameFuse {
         return this.Instance.token;
     }
 
-    static getGameVariables() {
-        return this.Instance.game_variables;
-    }
-
     static getVerboseLogging() {
         return this.Instance.verboseLogging;
     }
 
+    static getGameVariables() {
+        return this.Instance.game_variables;
+    }
+
     static setVerboseLogging(_verboseLogging) {
         this.Instance.verboseLogging = _verboseLogging;
+    }
+
+    // Sends the game's uncaught errors to the Errors tab on the GameFuse dashboard (needs gameFuseErrors.js,
+    // which is in gameFuseFull.js / .min.js). Can be called before setUpGame has finished.
+    static catchErrors(options = {}) {
+        if (typeof GameFuseErrors !== "undefined") return GameFuseErrors.catchErrors(options);
+    }
+
+    // Sends one error (an Error or a message) yourself, with optional extra details. Needs setUpGame.
+    static sendError(errorOrMessage, context = undefined) {
+        if (typeof GameFuseErrors !== "undefined") GameFuseErrors.sendError(errorOrMessage, context);
     }
 
     static Log(log) {
@@ -62,22 +86,23 @@ class GameFuse {
 
     static setUpGame(gameId, token, callback = undefined, extraData={}) {
         this.Log(`GameFuse Setting Up Game: ${gameId}: ${token}`);
-        this.Instance.setUpGamePrivate(gameId, token, callback, extraData);
+        return this.Instance.setUpGamePrivate(gameId, token, callback, extraData);
     }
 
     setUpGamePrivate(gameId, token, callback = undefined, extraData={}) {
-        this.setUpGameRoutine(gameId, token, callback, extraData);
+        return this.setUpGameRoutine(gameId, token, callback, extraData);
     }
 
     async setUpGameRoutine(gameId, token, callback = undefined, extraData={}) {
-        var body = `game_id=${gameId}&game_token=${token}`;
+        var body = `client_from_library=js&game_id=${gameId}&game_token=${token}`;
         if (extraData.seedStore == "seedStore") {
             body += "&seed_store=true";
         }
         this.Log(`GameFuse Setting Up Game Sending Request: ${GameFuse.getBaseURL()}/games/verify?${body}`);
         const response = await GameFuseUtilities.processRequest(`${GameFuse.getBaseURL()}/games/verify?${body}`);
 
-        if (!response.data.error) {
+        let requestIsOk = await GameFuseUtilities.requestIsOk(response)
+        if (requestIsOk) {
             this.Log(`GameFuse Setting Up Game Received Request Success: ${gameId}: ${token}`);
             this.id = response.data.id.toString();
             this.name = response.data.name;
@@ -107,7 +132,7 @@ class GameFuse {
         this.Log(`GameFuse Setting Up Game Sending Request: ${GameFuse.getBaseURL()}/games/fetch_game_variables?${body}`);
         const response = await GameFuseUtilities.processRequest(`${GameFuse.getBaseURL()}/games/fetch_game_variables?${body}`);
 
-        if (!response.data.error) {
+        if (GameFuseUtilities.RequestIsSuccessful(response)) {
             this.Log(`GameFuse Setting Up Game Received Request Success: ${gameId}: ${token}`);
             this.id = response.data.id.toString();
             this.name = response.data.name;
@@ -142,69 +167,97 @@ class GameFuse {
                 parseInt(storeItem.id),
                 storeItem.icon_url
             ));
+            
+            // figure out if this is coming from oauth - if so, sign them in.
+            let tempOauthTransferToken = typeof window !== "undefined" && window.location
+                ? new URLSearchParams(window.location.search).get('temp_oauth_transfer_token')
+                : null;
+            if(tempOauthTransferToken){
+                GameFuse.signIn(null, null, callback, tempOauthTransferToken);
+            } else {
+                GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Game has been set up!", callback, true);
+            }
+            
         } else {
             GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Game has failed to set up!", callback, false);
             this.Log("GameFuse Downloading Store Items Failed");
         }
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Game has been set up!", callback, true);
     }
 
     static getStoreItems() {
         return this.Instance.store;
     }
 
-    static signIn(email, password, callback = undefined) {
-        this.Instance.signInPrivate(email, password, callback);
+    static signIn(email, password, callback = undefined, tempOauthTransferToken = undefined) {
+        return this.Instance.signInPrivate(email, password, callback, tempOauthTransferToken);
     }
 
-    async signInPrivate(email, password, callback = undefined) {
-        await this.signInRoutine(email, password, callback);
+    async signInPrivate(email, password, callback = undefined, tempOauthTransferToken = undefined) {
+        await this.signInRoutine(email, password, callback, tempOauthTransferToken);
     }
 
-    async signInRoutine(email, password, callback = undefined) {
+    async signInRoutine(email, password, callback = undefined, tempOauthTransferToken = undefined) {
         this.Log(`GameFuse Sign In: ${email}`);
         if (GameFuse.getGameId() == null) {
-            throw new Error("Please set up your game with PainLessAuth.SetUpGame before signing in users");
+            throw new Error("Please set up your game with GameFuse.SetUpGame before signing in users");
         }
         const formData = new FormData();
-        formData.append("email", email);
-        formData.append("password", password);
         formData.append("game_id", GameFuse.getGameId());
+        if (tempOauthTransferToken) {
+            formData.append("temp_oauth_transfer_token", tempOauthTransferToken);
+        } else {
+            formData.append("email", email);
+            formData.append("password", password);
+        }
+
         const response = await GameFuseUtilities.processRequest(`${GameFuse.getBaseURL()}/sessions`, {
             method: "POST",
             body: formData
         });
-
         const responseOk = await GameFuseUtilities.requestIsOk(response)
+        let responseMsg;
         if (responseOk) {
             this.Log(`GameFuse Sign In Success: ${email}`);
-            GameFuseUser.CurrentUser.setSignedInInternal();
-            GameFuseUser.CurrentUser.setScoreInternal(parseInt(response.data.score));
-            GameFuseUser.CurrentUser.setCreditsInternal(parseInt(response.data.credits));
-            GameFuseUser.CurrentUser.setUsernameInternal(response.data.username);
-            GameFuseUser.CurrentUser.setLastLoginInternal(new Date(response.data.last_login));
-            GameFuseUser.CurrentUser.setNumberOfLoginsInternal(parseInt(response.data.number_of_logins));
-            GameFuseUser.CurrentUser.setAuthenticationTokenInternal(response.data.authentication_token);
-            GameFuseUser.CurrentUser.setIDInternal(parseInt(response.data.id));
-            GameFuseUser.CurrentUser.downloadAttributes(true, callback); // Chain next request - download users attributes
+
+            GameFuse.resetGlobalVariables();
+            let currentUser = GameFuseUser.CurrentUser;
+            currentUser.setSignedInInternal();
+            currentUser.setScoreInternal(parseInt(response.data.score));
+            currentUser.setCreditsInternal(parseInt(response.data.credits));
+            currentUser.setUsernameInternal(response.data.username);
+            currentUser.setLastLoginInternal(response.data.last_login && new Date(response.data.last_login));
+            currentUser.setNumberOfLoginsInternal(parseInt(response.data.number_of_logins));
+            currentUser.setAuthenticationTokenInternal(response.data.authentication_token);
+            currentUser.setIDInternal(parseInt(response.data.id));
+            
+            currentUser.isNewUser = response.data.is_new_user;
+            
+            GameFuseJsonHelper.setFullUserData(response.data, currentUser);
+
+            // add the current user to the UserCache.
+            GameFuseUser.UserCache[GameFuseUser.CurrentUser.getID()] = GameFuseUser.CurrentUser;
+            
+            responseMsg = tempOauthTransferToken ? 'Game setup AND OAuth user has been authenticated' : 'User has been signed in successfully';
         } else {
             this.Log(`GameFuse Sign In Failure: ${email}`);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "User has been signed in successfully", callback, true);
+            
+            responseMsg = tempOauthTransferToken ? 'Game setup, but OAuth authentication failed' : 'ERROR: user has not been signed in successfully';
         }
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, responseMsg, callback, !!responseOk);
     }
 
     static signUp(email, password, password_confirmation, username, callback = undefined) {
-        this.Instance.signUpPrivate(email, password, password_confirmation, username, callback);
+        return this.Instance.signUpPrivate(email, password, password_confirmation, username, callback);
     }
 
     signUpPrivate(email, password, password_confirmation, username, callback = undefined) {
-        this.signUpRoutine(email, password, password_confirmation, username, callback);
+        return this.signUpRoutine(email, password, password_confirmation, username, callback);
     }
 
     async signUpRoutine(email, password, password_confirmation, username, callback = undefined) {
-        console.log("GameFuse Sign Up: " + email);
+        this.Log("GameFuse Sign Up: " + email);
         if (GameFuse.getGameId() == null)
-            throw new GameFuseException("Please set up your game with PainLessAuth.SetUpGame before signing up users");
+            throw new GameFuseException("Please set up your game with GameFuse.SetUpGame before signing up users");
 
         const form = new FormData();
         form.append("email", email);
@@ -220,26 +273,44 @@ class GameFuse {
                 body: form
             });
             if (GameFuseUtilities.RequestIsSuccessful(response)) {
-                console.log("GameFuse Sign Up Success: " + email);
+                this.Log("GameFuse Sign Up Success: " + email);
 
-                GameFuseUser.CurrentUser.setSignedInInternal();
-                GameFuseUser.CurrentUser.setScoreInternal(parseInt(response.data.score));
-                GameFuseUser.CurrentUser.setCreditsInternal(parseInt(response.data.credits));
-                GameFuseUser.CurrentUser.setUsernameInternal(response.data.username);
-                GameFuseUser.CurrentUser.setLastLoginInternal(new Date(response.data.last_login));
-                GameFuseUser.CurrentUser.setNumberOfLoginsInternal(parseInt(response.data.number_of_logins));
-                GameFuseUser.CurrentUser.setAuthenticationTokenInternal(response.data.authentication_token);
-                GameFuseUser.CurrentUser.setIDInternal(parseInt(response.data.id));
-                await GameFuseUser.CurrentUser.downloadAttributes(true, callback); // Chain next request - download users attributes
+                GameFuse.resetGlobalVariables();
+                let currentUser = GameFuseUser.CurrentUser;
+                currentUser.setSignedInInternal();
+                currentUser.setScoreInternal(parseInt(response.data.score));
+                currentUser.setCreditsInternal(parseInt(response.data.credits));
+                currentUser.setUsernameInternal(response.data.username);
+                currentUser.setLastLoginInternal(new Date(response.data.last_login));
+                currentUser.setNumberOfLoginsInternal(parseInt(response.data.number_of_logins));
+                currentUser.setAuthenticationTokenInternal(response.data.authentication_token);
+                currentUser.setIDInternal(parseInt(response.data.id));
+
+                currentUser.isNewUser = response.data.is_new_user;
+
+                GameFuseJsonHelper.setFullUserData(response.data, currentUser);
+
+                // add the current user to the UserCache
+                GameFuseUser.UserCache[currentUser.getID()] = currentUser;
+
+                await GameFuseUtilities.HandleCallback(response, "User has been signed up successfully", callback, true);
             } else {
-                console.log("GameFuse Sign Up Failure: " + email);
-                await GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "User could not sign up: " + response.error, callback, false);
+                this.Log("GameFuse Sign Up Failure: " + email);
+                let reason = typeof response.data === "string" ? response.data : JSON.stringify(response.data);
+                if (reason.includes("has already been taken")) reason = "Username or email already taken";
+                await GameFuseUtilities.HandleCallback(response, "User could not sign up: " + reason, callback, false);
             }
         } catch (error) {
             console.error("GameFuse Sign Up Error: " + error);
-            if (callback !== null)
+            if (callback != null)
                 callback("An unknown error occurred: " + error, true);
         }
+    }
+
+    static resetGlobalVariables() {
+        GameFuseUser.resetCurrentUser();
+        GameFuseUser.resetUserCache();
+        GameFuseUser.resetGroupCache();
     }
 
 
@@ -255,14 +326,14 @@ class GameFuse {
                 throw new GameFuseException("Please set up your game with GameFuse.SetUpGame before modifying users");
             }
 
-            const parameters = "?authentication_token=" + GameFuseUser.CurrentUser.getAuthenticationToken() + "&limit=" + limit.toString() + "&one_per_user=" + onePerUser.toString() + "&leaderboard_name=" + LeaderboardName.toString();
+            const parameters = "?limit=" + limit.toString() + "&one_per_user=" + (onePerUser === true || String(onePerUser).toLowerCase() === "true" ? "True" : "False") + "&leaderboard_name=" + LeaderboardName.toString();
             const url = GameFuse.getBaseURL() + "/games/" + GameFuse.getGameId() + "/leaderboard_entries" + parameters;
 
             const response = await GameFuseUtilities.processRequest(url, {
                 method: 'GET',
                 headers: {
                     'Content-Type': 'application/json',
-                    'authentication_token': GameFuseUser.CurrentUser.getAuthenticationToken()
+                    'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
                 }
             });
 
@@ -277,9 +348,9 @@ class GameFuse {
                         storeItem.username,
                         parseInt(storeItem.score),
                         storeItem.leaderboard_name,
-                        storeItem.extra_attributes,
+                        storeItem.metadata ?? storeItem.extra_attributes,
                         parseInt(storeItem.game_user_id),
-                        storeItem["created_at"]
+                        storeItem.created_at
                     ));
                 }
             }
@@ -287,9 +358,10 @@ class GameFuse {
             GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Leaderboard recieved", callback, true);
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false);
         }
     }
+
 
     static sendPasswordResetEmail(email, callback = undefined) {
         this.Instance.sendPasswordResetEmailPrivate(email, callback);
@@ -302,7 +374,7 @@ class GameFuse {
     async sendPasswordResetEmailRoutine(email, callback = undefined) {
         this.Log(`GameFuse Send Password Reset: ${email}`);
         if (GameFuse.getGameId() == null) {
-            throw new Error("Please set up your game with PainLessAuth.SetUpGame before signing in users");
+            throw new Error("Please set up your game with GameFuse.SetUpGame before signing in users");
         }
         const parameters = "?game_token=" + GameFuse.getGameToken() + "&game_id=" + GameFuse.getGameId().toString() + "&email=" + email;
         const url = GameFuse.getBaseURL() + "/games/" + GameFuse.getGameId() + "/forget_password" + parameters;
@@ -311,7 +383,7 @@ class GameFuse {
             method: 'GET',
             headers: {
                 'Content-Type': 'application/json',
-                'authentication_token': GameFuseUser.CurrentUser.getAuthenticationToken()
+                'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
             }
         });
 
@@ -322,96 +394,350 @@ class GameFuse {
             GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : "undefined", "an error occured", callback, false);
         }
     }
-
-
 }
 
-
-class GameFuseLeaderboardEntry {
-    constructor(username, score, leaderboard_name, extra_attributes, game_user_id, created_at) {
-        this.username = username;
-        this.score = score;
-        this.leaderboard_name = leaderboard_name;
-        this.extra_attributes = extra_attributes;
-        this.game_user_id = game_user_id;
-        this.created_at = created_at;
-
-    }
-
-    getUsername() {
-        return this.username;
-    }
-
-    getScore() {
-        return this.score;
-    }
-
-    getLeaderboardName() {
-        return this.leaderboard_name;
-    }
-
-    getTimestamp(){
-        return this.created_at
-    }
-
-    getExtraAttributes() {
-        const dictionary = this.extra_attributes
-            .replace("\\", "")
-            .replace("{", "")
-            .replace("}", "")
-            .replace(", ", ",")
-            .replace(": ", ":")
-            .split(",")
-            .map(part => part.split(":"))
-            .filter(part => part.length === 2)
-            .reduce((acc, [key, value]) => {
-                acc[key.replace("\"", "")] = value.replace("\"", "");
-                return acc;
-            }, {});
-        return dictionary;
+/* ---- V3/gameFuseUtilities.js ---- */
+// Thrown when the SDK is used before it is ready (for example before GameFuse.setUpGame).
+class GameFuseException extends Error {
+    constructor(message) {
+        super(message);
+        this.name = "GameFuseException";
     }
 }
 
+class GameFuseUtilities {
+    static async HandleCallback(response, responseMessage, callback = undefined, success=true) {
+        try {
+            if (!success){
+                if (callback != null)
+                    callback(responseMessage,true)
+            }
+            else if (response == null) {
+                if (callback != null)
+                    callback(responseMessage, true)
+            }
+            else if (response.status >= 400) {
+                console.error(`Request (${response.url}) had error: ` + response.data);
+                if (callback != null)
+                    callback("An unknown error occurred: " + response.data, true);
+            } else if (response.status === 299) {
+                var errorString = response.data
+                if (errorString.includes("has already been taken"))
+                    errorString = "Username or email already taken";
 
-class GameFuseStoreItem {
-    constructor(name, category, description, cost, id, icon_url) {
-        this.name = name;
-        this.category = category;
-        this.description = description;
-        this.cost = cost;
-        this.id = id;
-        this.icon_url = icon_url;
+                if (callback != null)
+                    callback(errorString, true);
+            } else {
+                if (callback != null)
+                    callback(responseMessage, false);
+            }
+        } catch (error) {
+            console.error("response had error: ");
+            console.log(error)
+            if (callback != null)
+                callback("An unknown error occurred: " + error, true);
+        }
     }
 
-    getName() {
-        return this.name;
+    static RequestIsSuccessful(response) {
+        return response.status.toString()[0] ===  "2"
     }
 
-    getCategory() {
-        return this.category;
+    // TODO: instead of forcing each method to build out its own headers hash, build the headers hash here.
+    //    It is exactly the same in just about every place it is built.
+    static async processRequest(url, options) {
+        const response = await fetch(url, options);
+        let data;
+        if (GameFuseUtilities.RequestIsSuccessful(response)) {
+            // most answers are JSON; a few (deleting a user, for one) are plain text or empty
+            const text = await response.text();
+            try {
+                data = text === "" ? {} : JSON.parse(text);
+            } catch {
+                data = text;
+            }
+        } else {
+            data = await response.text();
+        }
+        response.data = data;
+
+        return response;
     }
 
-    getDescription() {
-        return this.description;
-    }
-
-    getCost() {
-        return this.cost;
-    }
-
-    getId() {
-        return this.id;
-    }
-
-    getIconUrl() {
-        return this.icon_url;
+    static async requestIsOk(response){
+        if (response.status.toString()[0] !==  "2") {
+            return false;
+        }
+        return response.ok
     }
 }
 
-class GameFuseUser { 
+/* ---- V3/gameFuseJsonHelper.js ---- */
+class GameFuseJsonHelper {
+    static formatUserAttributes(attributesArray){
+        const attributes = {};
+        for (const attribute of attributesArray) {
+            attributes[attribute.key] = attribute.value;
+        }
+        return attributes
+    }
 
+    static convertJsonToUser(userData, overrideCache = false) {
+        // if we don't want to override the cache, and this user object is already in the cache, then just return the cache object.
+        if(!overrideCache && GameFuseUser.UserCache[userData.id]){
+            return GameFuseUser.UserCache[userData.id]
+        }
+
+        let userObj = new GameFuseUser(
+            false,
+            undefined,
+            undefined,
+            undefined,
+            userData.username,
+            userData.score,
+            userData.credits,
+            userData.id,
+            userData.id !== GameFuseUser.CurrentUser?.getID() // will be 'true' if they are not equal (that is, isOtherUser => true)
+        );
+
+        GameFuseUser.UserCache[userData.id] = userObj;
+
+        return userObj;
+    }
+
+    static convertJsonToLeaderboardEntry(leaderboardEntryData){
+        return new GameFuseLeaderboardEntry(
+            username,
+            entry.score,
+            entry.leaderboard_name,
+            entry.extra_attributes,
+            userID,
+            entry.created_at
+        )
+    }
+
+    static convertJsonToStoreItem(storeItemData){
+        return new GameFuseStoreItem(
+            item.name,
+            item.category,
+            item.description,
+            parseInt(item.cost),
+            parseInt(item.id),
+            item.icon_url
+        )
+    }
+
+    static convertJsonToFriendRequest(friendReqData){
+        return new GameFuseFriendRequest(
+            friendReqData.friendship_id,
+            friendReqData.requested_at,
+            this.convertJsonToUser(friendReqData, false)
+        )
+    }
+
+    static convertJsonToChat(chatData) {
+        return new GameFuseChat(
+            chatData.id,
+            chatData.participants.map(userData => {
+                // this adds the user to the UserCache, guaranteeing that convertJsonToMessage has access to a user object from the cache (see: convertJsonToMessage).
+                return GameFuseJsonHelper.convertJsonToUser(userData, false);
+            }),
+            chatData.messages.map(messageData => {
+                return this.convertJsonToMessage(messageData);
+            }),
+        );
+    }
+
+    static convertJsonToMessage(messageData) {
+        return new GameFuseMessage(
+            messageData.id,
+            messageData.text,
+            messageData.created_at,
+            // the user object will already be in the UserCache, given that it's either the current user, or it's a chat participant, which is built before message (See convertJsonToChat),
+            GameFuseUser.UserCache[messageData.user_id],
+            messageData.read,
+            messageData.read_by,
+        )
+    }
+
+    static convertJsonToGroup(groupData) {
+        if(GameFuseUser.GroupCache[groupData.id]){
+            return GameFuseUser.GroupCache[groupData.id]
+        }
+
+        let gameFuseGroup = new GameFuseGroup(
+            groupData.id,
+            groupData.name,
+            groupData.group_type,
+            groupData.can_auto_join,
+            groupData.is_invite_only,
+            groupData.max_group_size,
+            groupData.member_count,
+            groupData.members == null ? [] : groupData.members.map(memberData => {
+                return this.convertJsonToUser(memberData, false);
+            }),
+            groupData.admins == null ? [] : groupData.admins.map(adminData => {
+                return this.convertJsonToUser(adminData, false);
+            })
+        );
+
+        // do this here after instantiating the object so that we can pass in the group object
+        gameFuseGroup.joinRequests = groupData.join_requests == null ? [] : groupData.join_requests.map(joinRequestData => {
+            return this.convertJsonToGroupJoinRequest(joinRequestData, gameFuseGroup, null);
+        })
+
+        gameFuseGroup.invites = groupData.invites == null ? [] : groupData.invites.map(inviteData => {
+            return this.convertJsonToGroupInvite(inviteData, gameFuseGroup, null)
+        });
+
+        GameFuseUser.GroupCache[groupData.id] = gameFuseGroup;
+
+        return gameFuseGroup;
+    }
+
+    static convertJsonToGroupInvite(groupInviteData, groupObj, userInvitedObj, inviterObj) {
+        // sometimes the objects are passed in manually, since we already have them. sometimes data is from the api, like sign-in method and group.downloadFullData.
+        return new GameFuseGroupInvite(
+            groupInviteData.id,
+            groupObj == null ? this.convertJsonToGroup(groupInviteData.group) : groupObj,
+            userInvitedObj == null ? this.convertJsonToUser(groupInviteData.user, false) : userInvitedObj,
+            inviterObj == null ? this.convertJsonToUser(groupInviteData.inviter, false) : inviterObj
+        )
+    }
+
+    static convertJsonToGroupJoinRequest(groupJoinRequestData, groupObj, userObj) {
+        // sometimes the objects are passed in manually, since we already have them.
+        // Ex. group.requestToJoin, we already have the current user and the group, so we pass it in.
+        // sometimes the data is passed in from the API. ex. the sign-in response, or downloadFullData.
+        return new GameFuseGroupJoinRequest(
+            groupJoinRequestData.id,
+            groupObj == null ? this.convertJsonToGroup(groupJoinRequestData.group) : groupObj,
+            userObj == null ? this.convertJsonToUser(groupJoinRequestData.user, false) : userObj
+        )
+    }
+
+    static convertJsonToGameRound(gameRoundData, userObj = null) {
+        return new GameFuseGameRound(
+            gameRoundData.id,
+            gameRoundData.game_id,
+            gameRoundData.game_type,
+            gameRoundData.start_time && new Date(gameRoundData.start_time),
+            gameRoundData.end_time && new Date(gameRoundData.end_time),
+            gameRoundData.score,
+            gameRoundData.place,
+            gameRoundData.metadata,
+            gameRoundData.multiplayer_game_round_id,
+            gameRoundData.multiplayer_game_round_id && gameRoundData.rankings ? GameFuseGameRound.buildRankings(gameRoundData.rankings) : null
+        );
+    }
+
+    // on sign-in and on downloadFullUserData, takes the response and sets all attributes on the user object.
+    static setFullUserData(apiData, userObj){
+        
+        let friendsData = apiData.friends;
+        let incomingFriendReqData = apiData.incoming_friend_requests;
+        let outgoingFriendReqData = apiData.outgoing_friend_requests
+        let directChats = apiData.direct_chats;
+        let groupChats = apiData.group_chats;
+        let groupsData = apiData.groups;
+        let groupInvitesData = apiData.group_invites;
+        let groupJoinRequestsData = apiData.group_join_requests;
+        let gameRoundsData = apiData.game_rounds;
+
+        // custom data and bought store items (sent on sign in, sign up and refreshUserData)
+        if (apiData.game_user_attributes != null) {
+            userObj.attributes = GameFuseJsonHelper.formatUserAttributes(apiData.game_user_attributes);
+        }
+        if (apiData.game_user_store_items != null) {
+            userObj.purchasedStoreItems = apiData.game_user_store_items.map(item => new GameFuseStoreItem(
+                item.name, item.category, item.description, parseInt(item.cost), parseInt(item.id), item.icon_url
+            ));
+        }
+
+        if(friendsData != null) {
+            userObj.friends = friendsData.map(friendData => {
+                return GameFuseJsonHelper.convertJsonToUser(friendData);
+            });
+        }
+
+        if(incomingFriendReqData != null) {
+            userObj.incomingFriendRequests = incomingFriendReqData.map(friendReqData => {
+                return GameFuseJsonHelper.convertJsonToFriendRequest(friendReqData);
+            })
+        }
+
+        if(outgoingFriendReqData != null) {
+            userObj.outgoingFriendRequests = outgoingFriendReqData.map(friendReqData => {
+                return GameFuseJsonHelper.convertJsonToFriendRequest(friendReqData);
+            })
+        }
+
+        if(directChats != null) {
+            userObj.directChats = directChats.map(chatData => {
+                return GameFuseJsonHelper.convertJsonToChat(chatData);
+            });
+        }
+
+        if(groupChats != null) {
+            userObj.groupChats = groupChats.map(chatData => {
+                return GameFuseJsonHelper.convertJsonToChat(chatData);
+            });
+        }
+
+        if(groupsData != null) {
+            userObj.groups = groupsData.map(groupData => {
+                return GameFuseJsonHelper.convertJsonToGroup(groupData);
+            })
+        }
+
+        if(groupInvitesData != null) {
+            userObj.groupInvites = groupInvitesData.map(groupInviteData => {
+                return GameFuseJsonHelper.convertJsonToGroupInvite(groupInviteData);
+            })
+        }
+
+        if(groupJoinRequestsData != null) {
+            userObj.groupJoinRequests = groupJoinRequestsData.map(groupJoinRequestData => {
+                return GameFuseJsonHelper.convertJsonToGroupJoinRequest(groupJoinRequestData);
+            })
+        }
+
+        if(gameRoundsData != null) {
+            userObj.gameRounds = gameRoundsData.map(gameRoundData => {
+                return GameFuseJsonHelper.convertJsonToGameRound(gameRoundData);
+            })
+        }
+        
+        
+        if (apiData.number_of_logins) {
+            userObj.numberOfLogins = apiData.number_of_logins;
+        }
+        if (apiData.last_login) {
+            userObj.lastLogin = apiData.last_login;
+        }
+        if (apiData.authentication_token) {
+            userObj.authenticationToken = apiData.authentication_token;
+        }
+        if (apiData.username) {
+            userObj.username = apiData.username;
+        }
+        if (apiData.score) {
+            userObj.score = apiData.score;
+        }
+        if (apiData.credits) {
+            userObj.credits = apiData.credits;
+        }
+        if (apiData.id) {
+            userObj.id = apiData.id;
+        }
+    }
+}
+
+/* ---- V3/gameFuseUser.js ---- */
+// V3
+class GameFuseUser {
     constructor(signedIn = false, numberOfLogins = 0, lastLogin = undefined, authenticationToken = "",
-        username = "", score = 0, credits = 0, id = 0, attributes = {}, purchasedStoreItems = []) {
+        username = "", score = 0, credits = 0, id = 0, isOtherUser = false) {
         this.signedIn = signedIn;
         this.numberOfLogins = numberOfLogins;
         this.lastLogin = lastLogin;
@@ -420,8 +746,28 @@ class GameFuseUser {
         this.score = score;
         this.credits = credits;
         this.id = id;
-        this.attributes = attributes;
-        this.purchasedStoreItems = purchasedStoreItems;
+        this.isOtherUser = isOtherUser;
+        
+        this.isNewUser = undefined; // this gets set on the sign-in request.
+
+        // All of the below data attributes are set on subsequent requests, after initialization of the object, so we don't need to instantiate them
+        // with anything other than empty data structures to show visually/semantically that they are indeed set eventually.
+        this.dirtyAttributes = {};
+        this.attributes = {};
+        this.purchasedStoreItems = [];
+        this.leaderboardEntries = [];
+        this.friends = [];
+        this.outgoingFriendRequests = []; // only the ones that you've sent
+        this.incomingFriendRequests = []; // only the ones that you need to respond to
+
+        // start full relational data. These get set when the response arrives back from the signIn method. See: setFullUserData
+        this.directChats = [];
+        this.groupChats = [];
+        this.groups = [];
+        this.groupInvites = [];
+        this.groupJoinRequests = [];
+        this.downloadedAvailableGroups = [];
+        this.gameRounds = [];
     }   
 
     static get CurrentUser() {
@@ -429,6 +775,32 @@ class GameFuseUser {
             this._instance = new GameFuseUser();
         }
         return this._instance;
+    }
+
+    static resetCurrentUser() {
+        this._instance = new GameFuseUser();
+    }
+
+    static get UserCache() {
+        if (!this._userCache) {
+            this._userCache = {}
+        }
+        return this._userCache;
+    }
+
+    static resetUserCache() {
+        this._userCache = {}
+    }
+
+    static get GroupCache() {
+        if (!this._groupCache) {
+            this._groupCache = {}
+        }
+        return this._groupCache;
+    }
+
+    static resetGroupCache() {
+        this._groupCache = {}
     }
 
     // instance setters
@@ -480,6 +852,10 @@ class GameFuseUser {
     getAuthenticationToken() {
         return this.authenticationToken;
     }
+    
+    getIsNewUser() {
+        return this.isNewUser;
+    }
 
     getUsername() {
         return this.username;
@@ -493,8 +869,61 @@ class GameFuseUser {
         return this.credits;
     }
 
+    getFriends() {
+        return this.friends;
+    }
+
+    getIncomingFriendRequests() {
+        return this.incomingFriendRequests;
+    }
+
+    getOutgoingFriendRequests() {
+        return this.outgoingFriendRequests;
+    }
+
+    getIsOtherUser() {
+        return this.isOtherUser;
+    }
+
+    getLeaderboardEntries() {
+        return this.leaderboardEntries;
+    }
+
+    getDirectChats() {
+        return this.directChats;
+    }
+
+    getGroupChats() {
+        return this.groupChats;
+    }
+
     getID() {
         return this.id;
+    }
+
+    getGroups() {
+        return this.groups;
+    }
+
+    getGroupInvites() {
+        return this.groupInvites;
+    }
+
+    getGroupJoinRequests() {
+        return this.groupJoinRequests;
+    }
+
+    getDownloadedAvailableGroups() {
+        return this.downloadedAvailableGroups;
+    }
+
+    getGameRounds() {
+        return this.gameRounds;
+    }
+
+    // solely for the test scripts
+    getTestEmail() {
+        return `${this.username}@mundo.com`
     }
 
     async addCredits(credits, callback = undefined) {
@@ -507,18 +936,14 @@ class GameFuseUser {
         }
 
         const url = GameFuse.getBaseURL() + "/users/" + GameFuseUser.CurrentUser.id + "/add_credits";
-        const data = {
-          authentication_token: GameFuseUser.CurrentUser.getAuthenticationToken(),
-          credits: credits
-        };
 
         const response = await GameFuseUtilities.processRequest(url, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'authentication_token': GameFuseUser.CurrentUser.getAuthenticationToken()
+            'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
           },
-          body: JSON.stringify(data)
+          body: JSON.stringify({credits: credits})
         });
 
         const responseOk = await GameFuseUtilities.requestIsOk(response)
@@ -532,7 +957,7 @@ class GameFuseUser {
         }
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false);
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false);
       }
     }
 
@@ -546,18 +971,14 @@ class GameFuseUser {
         }
 
         const url = GameFuse.getBaseURL() + "/users/" + GameFuseUser.CurrentUser.id + "/set_credits";
-        const data = {
-          authentication_token: GameFuseUser.CurrentUser.getAuthenticationToken(),
-          credits: credits
-        };
 
         const response = await GameFuseUtilities.processRequest(url, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'authentication_token': GameFuseUser.CurrentUser.getAuthenticationToken()
+            'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
           },
-          body: JSON.stringify(data)
+          body: JSON.stringify({credits: credits})
         });
 
         const responseOk = await GameFuseUtilities.requestIsOk(response)
@@ -565,14 +986,14 @@ class GameFuseUser {
           GameFuse.Log("GameFuseUser Set Credits Success: " + credits.toString());
 
           
-          this.setCreditsInternal(parseInt(json.credits));
+          this.setCreditsInternal(parseInt(response.data.credits));
         } else {
           GameFuse.Log("GameFuseUser Set Credits Failure: " + credits.toString());
         }
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Credits Added!", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false);
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false);
       }
     }
 
@@ -586,30 +1007,26 @@ class GameFuseUser {
         }
 
         const url = GameFuse.getBaseURL() + "/users/" + GameFuseUser.CurrentUser.id + "/add_score";
-        const data = {
-          authentication_token: GameFuseUser.CurrentUser.getAuthenticationToken(),
-          score: score
-        };
 
         const response = await GameFuseUtilities.processRequest(url, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'authentication_token': GameFuseUser.CurrentUser.getAuthenticationToken()
+            'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
           },
-          body: JSON.stringify(data)
+          body: JSON.stringify({score: score})
         });
 
         const responseOk = await GameFuseUtilities.requestIsOk(response)
         if (responseOk) {
           GameFuse.Log("GameFuseUser Add Score Succcess: " + score.toString());
 
-          this.SetScoreInternal(parseInt(response.data.score));
+          this.setScoreInternal(parseInt(response.data.score));
         }
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Score has been added to user", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false);
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false);
       }
     }
 
@@ -623,76 +1040,92 @@ class GameFuseUser {
         }
 
         const url = GameFuse.getBaseURL() + "/users/" + GameFuseUser.CurrentUser.id + "/set_score";
-        const data = {
-          authentication_token: GameFuseUser.CurrentUser.getAuthenticationToken(),
-          score: score
-        };
 
         const response = await GameFuseUtilities.processRequest(url, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'authentication_token': GameFuseUser.CurrentUser.getAuthenticationToken()
+            'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
           },
-          body: JSON.stringify(data)
+          body: JSON.stringify({score: score})
         });
 
         const responseOk = await GameFuseUtilities.requestIsOk(response)
         if (responseOk) {
           GameFuse.Log("GameFuseUser Set Score Success: " + score.toString());
 
-          this.SetScoreInternal(parseInt(response.data.score));
+          this.setScoreInternal(parseInt(response.data.score));
         }
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined,"Score has been set for user", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
       }
     }
 
-
-    async downloadAttributes(chainedFromLogin, callback=undefined) {
-      try {
-        GameFuse.Log("GameFuseUser get Attributes");
-
-        if (GameFuse.getGameId() == null) {
-          throw new GameFuseException(
-            "Please set up your game with GameFuse.SetUpGame before modifying users"
-          );
+    async sendFriendRequest(callback= undefined) {
+        if(!this.getIsOtherUser()){
+            throw('Cannot send a friend request to yourself, must send to another user!')
         }
 
-        const parameters = "?authentication_token=" + GameFuseUser.CurrentUser.getAuthenticationToken();
-        const url = GameFuse.getBaseURL() + "/users/" + this.id + "/game_user_attributes" + parameters;
+        return GameFuseFriendRequest.send(this.getUsername(), callback);
+    }
 
-        const response = await GameFuseUtilities.processRequest(url, {
-          method: 'GET',
-          headers: {
-            'Content-Type': 'application/json',
-            'authentication_token': GameFuseUser.CurrentUser.getAuthenticationToken()
-          }
-        });
+    async unfriend(callback) {
+        try {
+            if(!this.getIsOtherUser()){
+                throw('You can only remove other users from the friends list, not yourself!')
+            }
 
-        const responseOk = await GameFuseUtilities.requestIsOk(response)
-        if (responseOk) {
-          GameFuse.Log("GameFuseUser Get Attributes Success");
-          const game_user_attributes = response.data.game_user_attributes;
-          this.attributes = {};
-          for (const attribute of game_user_attributes) {
-            this.attributes[attribute.key] = attribute.value;
-          }
-          await this.downloadStoreItems(chainedFromLogin, callback);
-        } else {
-          GameFuseUtilities.HandleCallback(
-            response,
-            chainedFromLogin ? "Users have been signed in successfully" : "User attributes have been downloaded",
-            callback,
-            true
-          );
+            let currentUser = GameFuseUser.CurrentUser;
+
+            GameFuse.Log("GameFuseFriendRequest unfriend user with username " + this.getUsername());
+
+            const url = `${GameFuse.getBaseURL()}/unfriend`;
+            const data = {
+                user_id: this.getID()
+            }
+
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'DELETE',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                },
+                body: JSON.stringify(data)
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+
+            if (responseOk) {
+                GameFuse.Log("GameFuseUser Unfriending Success");
+
+                // delete the friend from the friends array. Leave them in the UserCache in case they have a chat with them...
+                currentUser.friends = currentUser.friends.filter(user => user.getID() !== this.getID())
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `friendship with user ${this.getUsername()} has been deleted successfully` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
-      } catch (error) {
-        console.log(error) 
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
-      }
+    }
+
+    sendMessage(message, callback = undefined) {
+        if(!this.getIsOtherUser()){
+            throw('Cannot send a message to yourself!');
+        }
+
+        return GameFuseChat.sendMessage(this.getUsername(), message, callback)
+    }
+
+    inviteToGroup(group, callback= undefined) {
+        return group.invite(this, callback);
     }
 
     getAttributes() {
@@ -700,15 +1133,34 @@ class GameFuseUser {
     }
 
     getAttributesKeys() {
-      return this.attributes.keys();
+      return Object.keys(this.attributes);
     }
 
     getAttributeValue(key) {
-      if (this.attributes[key]) {
+      if (this.attributes[key] != null) {
         return this.attributes[key];
       } else {
         return "";
       }
+    }
+
+    setAttributeLocal(key, val){
+      if (this.attributes.hasOwnProperty(key)) {
+        delete this.attributes[key];
+      }
+      if (this.dirtyAttributes.hasOwnProperty(key)) {
+        delete this.dirtyAttributes[key];
+      }
+      this.attributes[key] = val;
+      this.dirtyAttributes[key] = val;
+    }
+
+    async syncLocalAttributes(callback= undefined) {
+      return this.setAttributes(this.dirtyAttributes, callback, true);
+    }
+
+    getDirtyAttributes(){
+      return this.dirtyAttributes;
     }
 
     async setAttribute(key, value, callback=undefined) {
@@ -721,9 +1173,10 @@ class GameFuseUser {
           );
         }
 
-        const url = GameFuse.getBaseURL() + "/users/" + GameFuseUser.CurrentUser.id + "/add_game_user_attribute";
+        let currentUser = GameFuseUser.CurrentUser;
+
+        const url = GameFuse.getBaseURL() + "/users/" + currentUser.id + "/add_game_user_attribute";
         const data = {
-          authentication_token: GameFuseUser.CurrentUser.getAuthenticationToken(),
           key: key,
           value: value
         };
@@ -732,7 +1185,7 @@ class GameFuseUser {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'authentication_token': GameFuseUser.CurrentUser.getAuthenticationToken()
+            'authentication-token': currentUser.getAuthenticationToken()
           },
           body: JSON.stringify(data)
         });
@@ -741,17 +1194,62 @@ class GameFuseUser {
         if (responseOk) {
           GameFuse.Log("GameFuseUser Set Attributes Success: " + key);
           this.attributes[key] = value;
-          for (const [attributeKey, attributeValue] of Object.entries(this.attributes)) {
-            console.log(attributeKey + "," + attributeValue);
-          }
         }
 
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined,"Attribute has been added to user", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
       }
     }
+
+    async setAttributes(newAttributes, callback = undefined, isFromSync = false) {
+
+      try {
+
+        if (GameFuse.getGameId() == null) {
+          throw new GameFuseException(
+            "Please set up your game with GameFuse.SetUpGame before modifying users"
+          );
+        }
+
+        let currentUser = GameFuseUser.CurrentUser;
+
+        const url = GameFuse.getBaseURL() + "/users/" + currentUser.getID() + "/add_game_user_attribute";
+
+        // syncLocalAttributes sends the ones changed with setAttributeLocal; setAttributes sends the ones passed in
+        const toSend = isFromSync ? this.dirtyAttributes : (newAttributes || {});
+        const preparedAttributes = Object.entries(toSend).map(([key, value]) => ({ key, value }));
+        const body = JSON.stringify({"attributes": preparedAttributes });
+
+        const response = await GameFuseUtilities.processRequest(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'authentication-token': currentUser.getAuthenticationToken(),
+          },
+          body: body,
+        });
+
+        const responseOk = await GameFuseUtilities.requestIsOk(response);
+        if (responseOk) {
+
+          for (const [key, value] of Object.entries(toSend)) {
+            this.attributes[key] = value;
+          }
+
+          if (isFromSync){
+              this.dirtyAttributes = {}
+          }
+        }
+
+        GameFuseUtilities.HandleCallback(response, responseOk ? "Attributes have been added to user" : response.data, callback, !!responseOk);
+      } catch (error) {
+        console.log(error);
+        GameFuseUtilities.HandleCallback(undefined, (error?.message ?? String(error)), callback, false);
+      }
+    }
+
 
     async removeAttribute(key, callback=undefined) {
       try {
@@ -763,14 +1261,15 @@ class GameFuseUser {
           );
         }
 
-        const parameters = "?authentication_token=" + GameFuseUser.CurrentUser.getAuthenticationToken() + "&game_user_attribute_key=" + key;
-        const url = GameFuse.getBaseURL() + "/users/" + GameFuseUser.CurrentUser.id + "/remove_game_user_attributes" + parameters;
+        let currentUser = GameFuseUser.CurrentUser;
+
+        const url = GameFuse.getBaseURL() + "/users/" + currentUser.getID() + "/remove_game_user_attribute" + `?game_user_attribute_key=${encodeURIComponent(key)}`;
 
         const response = await GameFuseUtilities.processRequest(url, {
-          method: 'GET',
+          method: 'DELETE',
           headers: {
             'Content-Type': 'application/json',
-            'authentication_token': GameFuseUser.CurrentUser.getAuthenticationToken()
+            'authentication-token': currentUser.getAuthenticationToken()
           }
         });
 
@@ -778,70 +1277,13 @@ class GameFuseUser {
         if (responseOk) {
           GameFuse.Log("GameFuseUser Remove Attributes Success: " + key);
 
-          const game_user_attributes = response.data.game_user_attributes;
-
-          this.attributes = {}
-          for (const attribute of game_user_attributes) {
-            attributes.set(attribute.key, attribute.value);
-          }
+          this.attributes = GameFuseJsonHelper.formatUserAttributes(response.data.game_user_attributes);
         }
 
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined,"Attribute has been removed", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
-      }
-    }
-
-    async downloadStoreItems(chainedFromLogin, callback=undefined) {
-      try {
-        GameFuse.Log("GameFuseUser Download Store Items");
-
-        if (GameFuse.getGameId() == null) {
-          throw new GameFuseException(
-            "Please set up your game with GameFuse.SetUpGame before modifying users"
-          );
-        }
-
-        const parameters = "?authentication_token=" + GameFuseUser.CurrentUser.getAuthenticationToken();
-        const url = GameFuse.getBaseURL() + "/users/" + GameFuseUser.CurrentUser.id + "/game_user_store_items" + parameters;
-
-        const response = await GameFuseUtilities.processRequest(url, {
-          method: 'GET',
-          headers: {
-            'Content-Type': 'application/json',
-            'authentication_token': GameFuseUser.CurrentUser.getAuthenticationToken()
-          }
-        });
-
-        const responseOk = await GameFuseUtilities.requestIsOk(response)
-        if (responseOk) {
-          GameFuse.Log("GameFuseUser Download Store Items Success");
-
-          const game_user_store_items = response.data.game_user_store_items;
-
-          this.purchasedStoreItems = []
-          for (const item of game_user_store_items) {
-            this.purchasedStoreItems.push(new GameFuseStoreItem(
-              item.name,
-              item.category,
-              item.description,
-              parseInt(item.cost),
-              parseInt(item.id),
-              item.icon_url
-            ));
-          }
-        }
-
-        GameFuseUtilities.HandleCallback(
-          response,
-          chainedFromLogin ? "Users have been signed in successfully" : "User store items have been downloaded",
-          callback,
-          true
-        );
-      } catch (error) {
-        console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
       }
     }
 
@@ -852,9 +1294,9 @@ class GameFuseUser {
 
     purchaseStoreItem(storeItem, callback = undefined) {
       if (storeItem instanceof GameFuseStoreItem) {
-        this.purchaseStoreItemRoutine(storeItem.getId(), callback);
+        return this.purchaseStoreItemRoutine(storeItem.getId(), callback);
       } else {
-        this.purchaseStoreItemRoutine(storeItem, callback);
+        return this.purchaseStoreItemRoutine(storeItem, callback);
       }
     }
 
@@ -868,17 +1310,18 @@ class GameFuseUser {
           );
         }
 
+        let currentUser = GameFuseUser.CurrentUser;
+
         const form = new FormData();
-        form.append("authentication_token", GameFuseUser.CurrentUser.getAuthenticationToken());
         form.append("store_item_id", storeItemId.toString());
 
         const url =
-          GameFuse.getBaseURL() + "/users/" + GameFuseUser.CurrentUser.id + "/purchase_game_user_store_item";
+          GameFuse.getBaseURL() + "/users/" + currentUser.id + "/purchase_game_user_store_item";
 
         const response = await GameFuseUtilities.processRequest(url, {
           method: 'POST',
           headers: {
-            'authentication_token': GameFuseUser.CurrentUser.getAuthenticationToken()
+            'authentication-token': currentUser.getAuthenticationToken()
           },
           body: form
         });
@@ -907,15 +1350,15 @@ class GameFuseUser {
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Store Item has been purchased by user", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
       }
     }
 
     removeStoreItem(storeItemID, reimburseUser, callback = undefined) {
       if (storeItemID instanceof GameFuseStoreItem) {
-        removeStoreItemRoutine(storeItemID.getId(), reimburseUser, callback);
+        return this.removeStoreItemRoutine(storeItemID.getId(), reimburseUser, callback);
       } else {
-        removeStoreItemRoutine(storeItemID, reimburseUser, callback);
+        return this.removeStoreItemRoutine(storeItemID, reimburseUser, callback);
       }
     }
 
@@ -930,9 +1373,7 @@ class GameFuseUser {
         }
 
         const parameters =
-          "?authentication_token=" +
-          GameFuseUser.CurrentUser.getAuthenticationToken() +
-          "&store_item_id=" +
+          "?store_item_id=" +
           storeItemID +
           "&reimburse=" +
           reimburseUser.toString();
@@ -946,7 +1387,7 @@ class GameFuseUser {
         const response = await GameFuseUtilities.processRequest(url, {
           method: 'GET',
           headers: {
-            'authentication_token':GameFuseUser.CurrentUser.getAuthenticationToken()
+            'authentication-token':GameFuseUser.CurrentUser.getAuthenticationToken()
           }
         });
 
@@ -973,12 +1414,12 @@ class GameFuseUser {
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Store Item has been removed", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
       }
     }
 
     addLeaderboardEntry(leaderboardName, score, extraAttributes = null, callback = undefined) {
-      this.addLeaderboardEntryRoutine(leaderboardName, score, extraAttributes, callback);
+      return this.addLeaderboardEntryRoutine(leaderboardName, score, extraAttributes, callback);
     }
 
     async addLeaderboardEntryRoutine(leaderboardName, score, extraAttributes, callback = undefined) {
@@ -991,16 +1432,12 @@ class GameFuseUser {
           );
         }
 
-        const extraAttributesList = [];
-        for (const [key, value] of Object.entries(extraAttributes)) {
-          extraAttributesList.push(`"${key.toString()}": ${value.toString()}`);
-        }
-        const extraAttributesJson = `{${extraAttributesList.join(", ")}}`;
+        const extraAttributesJson = JSON.stringify(extraAttributes || {});
 
         const form = new FormData();
-        form.append("authentication_token", GameFuseUser.CurrentUser.getAuthenticationToken());
         form.append("leaderboard_name", leaderboardName);
         form.append("extra_attributes", extraAttributesJson);
+        form.append("metadata", extraAttributesJson); // the name the v3 server stores it under
         form.append("score", score);
 
         const url = GameFuse.getBaseURL() + "/users/" + GameFuseUser.CurrentUser.id + "/add_leaderboard_entry";
@@ -1008,7 +1445,7 @@ class GameFuseUser {
         const response = await GameFuseUtilities.processRequest(url, {
           method: 'POST',
           headers: {
-            'authentication_token': GameFuseUser.CurrentUser.getAuthenticationToken()
+            'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
           },
           body: form
         });
@@ -1021,12 +1458,12 @@ class GameFuseUser {
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Leaderboard Entry Has Been Added", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
       }
     }
 
     clearLeaderboardEntries(leaderboardName, callback = undefined) {
-      clearLeaderboardEntriesRoutine(leaderboardName, callback);
+      return this.clearLeaderboardEntriesRoutine(leaderboardName, callback);
     }
 
     async clearLeaderboardEntriesRoutine(leaderboardName, callback = undefined) {
@@ -1040,7 +1477,6 @@ class GameFuseUser {
         }
 
         const form = new FormData();
-        form.append("authentication_token", GameFuseUser.CurrentUser.getAuthenticationToken());
         form.append("leaderboard_name", leaderboardName);
 
         const url = GameFuse.getBaseURL() + "/users/" + GameFuseUser.CurrentUser.id + "/clear_my_leaderboard_entries";
@@ -1048,7 +1484,7 @@ class GameFuseUser {
         const response = await GameFuseUtilities.processRequest(url, {
           method: 'POST',
           headers: {
-            'authentication_token': GameFuseUser.CurrentUser.getAuthenticationToken()
+            'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
           },
           body: form
         });
@@ -1061,12 +1497,12 @@ class GameFuseUser {
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Leaderboard Entries Have Been Cleared", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
       }
     }
 
     getLeaderboard(limit, onePerUser, callback = undefined) {
-      this.getLeaderboardRoutine(limit, onePerUser, callback);
+      return this.getLeaderboardRoutine(limit, onePerUser, callback);
     }
 
     async getLeaderboardRoutine(limit, onePerUser, callback = undefined) {
@@ -1080,12 +1516,10 @@ class GameFuseUser {
         }
 
         const parameters =
-          "?authentication_token=" +
-          GameFuseUser.CurrentUser.getAuthenticationToken() +
-          "&limit=" +
+          "?limit=" +
           limit.toString() +
           "&one_per_user=" +
-          onePerUser.toString();
+          (onePerUser === true || String(onePerUser).toLowerCase() === "true" ? "True" : "False"); // the server reads "True"
 
         const url =
           GameFuse.getBaseURL() +
@@ -1097,7 +1531,7 @@ class GameFuseUser {
         const response = await GameFuseUtilities.processRequest(url, {
           method: 'GET',
           headers: {
-            'authentication_token': GameFuseUser.CurrentUser.getAuthenticationToken()
+            'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
           }
         });
 
@@ -1111,7 +1545,7 @@ class GameFuseUser {
               storeItem["username"],
               parseInt(storeItem["score"]),
               storeItem["leaderboard_name"],
-              storeItem["extra_attributes"],
+              storeItem["metadata"] ?? storeItem["extra_attributes"],
               parseInt(storeItem["game_user_id"]),
               storeItem["created_at"]
             ));
@@ -1121,70 +1555,2030 @@ class GameFuseUser {
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Store Item has been removed", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
       }
     }
+    
+    async refreshUserData(callback, dataTypes){
+        await this.downloadFullData(callback, dataTypes)
+    }
 
+    async downloadFullData(callback, dataTypes = null) {
+        try {
+            GameFuse.Log(`GameFuseUser getting full user data for ${this.getUsername()}`);
+
+            const url = `${GameFuse.getBaseURL()}/users/${this.getID()}`;
+
+            // TODO: specific dataTypes coming soon, where you can pick specifically which data to pull back from the API.
+            // params = { data_types: dataTypes }
+
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'GET',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
+                }
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log("GameFuseUser downloadFullData Success");
+
+                GameFuseJsonHelper.setFullUserData(response.data, this);
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Full data for user ${this.getUsername()} has been successfully downloaded` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+    
+    async deleteUser(callback = undefined) {
+      try {
+        GameFuse.Log("GameFuseUser Destroying CurrentUser");
+    
+        if (GameFuse.getGameId() == null) {
+          throw new GameFuseException(
+            "Please set up your game with GameFuse.SetUpGame before destroying CurrentUser"
+          );
+        }
+    
+    
+        const url = GameFuse.getBaseURL() + "/users/" + GameFuseUser.CurrentUser.id;
+    
+        const response = await GameFuseUtilities.processRequest(url, {
+          method: 'DELETE',
+          headers: {
+            'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
+          }
+        });
+    
+        const responseOk = await GameFuseUtilities.requestIsOk(response)
+        if (responseOk) {
+          GameFuse.Log("GameFuseUser deleted and all data cleared " );
+          GameFuse.resetGlobalVariables();
+        }
+    
+        GameFuseUtilities.HandleCallback(response, responseOk ? "CurrentUser has been removed" : response.data, callback, !!responseOk);
+      } catch (error) {
+        console.log(error)
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+      }
+    }
 }
 
+/* ---- V3/gameFuseStoreItem.js ---- */
+class GameFuseStoreItem {
+    constructor(name, category, description, cost, id, icon_url) {
+        this.name = name;
+        this.category = category;
+        this.description = description;
+        this.cost = cost;
+        this.id = id;
+        this.icon_url = icon_url;
+    }
 
-class GameFuseUtilities {
-    static async HandleCallback(response, responseMessage, callback = undefined, success=true) {
+    getName() {
+        return this.name;
+    }
+
+    getCategory() {
+        return this.category;
+    }
+
+    getDescription() {
+        return this.description;
+    }
+
+    getCost() {
+        return this.cost;
+    }
+
+    getId() {
+        return this.id;
+    }
+
+    getIconUrl() {
+        return this.icon_url;
+    }
+}
+
+/* ---- V3/gameFuseLeaderboardEntry.js ---- */
+class GameFuseLeaderboardEntry {
+    constructor(username, score, leaderboard_name, extra_attributes, game_user_id, created_at) {
+        this.username = username;
+        this.score = score;
+        this.leaderboard_name = leaderboard_name;
+        this.extra_attributes = extra_attributes;
+        this.game_user_id = game_user_id;
+        this.created_at = created_at;
+
+    }
+
+    getUsername() {
+        return this.username;
+    }
+
+    getScore() {
+        return this.score;
+    }
+
+    getLeaderboardName() {
+        return this.leaderboard_name;
+    }
+
+    getTimestamp(){
+        return this.created_at
+    }
+
+    // The extra values saved with the entry, as an object: { deaths: 3 }
+    getExtraAttributes() {
+        let extra = this.extra_attributes;
+        if (extra == null || extra === "") return {};
+        if (typeof extra === "object") return extra;
         try {
-            if (!success){
-                callback(responseMessage,true)
-            }
-            else if (response == undefined) {
-                callback(responseMessage, true)
-            }
-            else if (response.status >= 400) {
-                console.error(`Request (${response.url}) had error: ` + response.statusText);
-                if (callback !== null)
-                    callback("An unknown error occurred: " + response.statusText, true);
-            } else if (response.status === 299) {
-                const data = response.data
-                let errorString = data.error;
+            // the server can hand it back as JSON inside a JSON string
+            let parsed = JSON.parse(extra);
+            for (let i = 0; i < 3 && typeof parsed === "string"; i++) parsed = JSON.parse(parsed);
+            return parsed && typeof parsed === "object" ? parsed : {};
+        } catch {
+            // entries saved by old versions of this SDK: {"deaths": three}
+            return String(extra)
+                .replace(/[{}\\]/g, "")
+                .split(",")
+                .map(part => part.split(":"))
+                .filter(part => part.length === 2)
+                .reduce((acc, [key, value]) => {
+                    acc[key.replace(/"/g, "").trim()] = value.replace(/"/g, "").trim();
+                    return acc;
+                }, {});
+        }
+    }
 
-                if (errorString.includes("has already been taken"))
-                    errorString = "Username or email already taken";
+    // method to get a user's full profile data
+    // NOTE: this is the start of this method, its implementation is not yet done. We will add this on an upcoming PR.
+    // This will be an instance method inside of GameFuseUser, with usage such as userObject.downloadFullUserData();
+    // async downloadFullUserData() {
+    //     // provide all data that we get for friends for a user (hit the show endpoint)
+    //
+    //     try {
+    //         GameFuse.Log("GameFuseUser get user profile");
+    //
+    //         const url = GameFuse.getBaseURL() + "/users/" + gameUserId + parameters;
+    //
+    //         const response = await GameFuseUtilities.processRequest(url, {
+    //             method: 'GET',
+    //             headers: {
+    //                 'Content-Type': 'application/json',
+    //                 'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
+    //             }
+    //         });
+    //
+    //         const responseOk = await GameFuseUtilities.requestIsOk(response)
+    //         if (responseOk) {
+    //             GameFuse.Log("GameFuseUser Get Attributes Success");
+    //             this.attributes = GameFuseJsonHelper.formatUserAttributes(response.data.game_user_attributes);
+    //         } else {
+    //             GameFuseUtilities.HandleCallback(
+    //                 response,
+    //                 chainedFromLogin ? "Users have been signed in successfully" : "User attributes have been downloaded",
+    //                 callback,
+    //                 true
+    //             );
+    //         }
+    //     } catch (error) {
+    //         console.log(error)
+    //         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+    //     }
+    //     // this.user = userObject
+    //
+    //     // return this.user
+    // }
+}
 
-                if (callback !== null)
-                    callback(errorString, true);
-            } else {
-                if (callback !== null)
-                    callback(responseMessage, false);
+/* ---- V3/gameFuseFriendRequest.js ---- */
+class GameFuseFriendRequest { // ==> refers to the Friendship rails model
+    constructor(id, requestedAt, otherUser) {
+        this.id = id
+        this.requestedAt = requestedAt;
+        this.otherUser = otherUser;
+    }
+
+    getOtherUser() {
+        return this.otherUser;
+    }
+
+    getID() {
+        return this.id;
+    }
+
+    getRequestedAt() {
+        return this.requestedAt;
+    }
+
+    // Send a friend request
+    static async send(username, callback = undefined) {
+        try {
+            let currentUser = GameFuseUser.CurrentUser;
+
+            if(currentUser.getUsername() === username) {
+                throw('Cannot send a friend request to yourself!');
             }
+
+            GameFuse.Log("GameFuseUser sending friend request");
+
+            const url = `${GameFuse.getBaseURL()}/friendships`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                },
+                body: JSON.stringify({ username: username })
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response)
+            if (responseOk) {
+                GameFuse.Log('GameFuseFriendRequest Send friend request Success!');
+
+                // add this friend request to the front of the friend requests array
+                currentUser.outgoingFriendRequests.unshift(
+                    GameFuseJsonHelper.convertJsonToFriendRequest(response.data)
+                );
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? 'friend request has been sent successfully' : response.data,
+                callback,
+                responseOk
+            )
         } catch (error) {
-            console.error("response had error: ");
             console.log(error)
-            if (callback !== null)
-                callback("An unknown error occurred: " + error, true);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
-    static RequestIsSuccessful(response) {
-        if (response.data && response.data.error && response.data.error.length > 0){
-            return false;
+    // cancel a friend request
+    async cancel(callback) {
+        try {
+            GameFuse.Log(`GameFuseFriendRequest Cancel Friend Request with the user of username ${this.getOtherUser()?.getUsername()}`);
+            const url = `${GameFuse.getBaseURL()}/friendships/${this.getID()}`;
+            let currentUser = GameFuseUser.CurrentUser;
+
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'DELETE',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                }
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+
+            if (responseOk) {
+                GameFuse.Log("GameFuseUser Cancel Friend Request Success");
+
+                // remove this friendship from the friend requests list
+                currentUser.outgoingFriendRequests = currentUser.outgoingFriendRequests.filter(friendReq => friendReq.getID() !== this.getID())
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? 'Friend request has been cancelled successfully' : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
-        return response.status.toString()[0] ==  "2"
+    }
+
+    // Accept a friend request
+    accept(callback) {
+        return this.respond('accepted', callback);
+    }
+
+    // Decline a friend request
+    decline(callback) {
+        return this.respond('declined', callback);
+    }
+
+    // Private internal method that responds to a friend request (either accepting or declining)
+    async respond(acceptedOrDeclined, callback) {
+        try {
+            if(!(['accepted', 'declined'].includes(acceptedOrDeclined))){
+                throw("first parameter must be 'accepted' or 'declined'");
+            }
+
+            GameFuse.Log(`GameFuseFriendRequest Accept Request for user with username ${this.getOtherUser()?.getUsername()}`);
+            const url = `${GameFuse.getBaseURL()}/friendships/${this.getID()}`;
+            const data = {
+                friendship: {
+                    status: acceptedOrDeclined
+                }
+            };
+
+            let currentUser = GameFuseUser.CurrentUser;
+
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                },
+                body: JSON.stringify(data)
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log("GameFuseUser Get Friends Success");
+                // remove from friend requests
+                currentUser.incomingFriendRequests = currentUser.incomingFriendRequests.filter(friendReq => friendReq.getID() !== this.getID());
+
+                if(acceptedOrDeclined === 'accepted'){
+                    // add the user to the front of the friends list
+                    currentUser.friends.unshift(this.getOtherUser()); // otherUser is a reference to the UserCache object
+                }
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `friend request has been ${acceptedOrDeclined} successfully` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+}
+
+/* ---- V3/gameFuseChat.js ---- */
+class GameFuseChat {
+    constructor(id, participants, messages){
+        // NOTE: the participants parameter must come before messages so that the messages can access the participant user data in the UserCache.
+        // See GameFuseJsonHelper.convertJsonToChat, and then see GameFuseJsonHelper.convertJsonToMessage
+        this.id = id;
+        this.participants = participants;
+        this.messages = messages;
+    }
+
+    getID() {
+        return this.id;
+    }
+
+    getMessages() {
+        return this.messages;
+    }
+
+    getParticipants() {
+        return this.participants;
+    }
+
+    // Use this method to create a new chat object and add a message to it. It will first search for an existing chat object before creating a new one.
+    // recipients => array of usernames, user objects, or a group. Can be multiple in an array or a single object, the method will handle either appropriately.
+    static async sendMessage(recipients, firstMessage, callback = undefined){
+        try {
+            recipients = Array.isArray(recipients) ? recipients : [recipients]
+            let usernames, groupId;
+            if (recipients.every(recipient => typeof (recipient) === 'string')) {
+                usernames = recipients;
+            } else if (recipients.every(recipient => recipient instanceof GameFuseUser)) {
+                // note: we could use userIDs here, but seemed easier to have just usernames or groupID, without the backend needing to handle the added case of userIds.
+                usernames = recipients.map(user => user.getUsername());
+            } else if (recipients.every(recipient => recipient instanceof GameFuseGroup)) {
+                groupId = recipients[0].getID();
+            } else {
+                throw('Recipients parameter must all be of the same type: IDs, usernames, GameFuseUser objects, or a GameFuseGroup object')
+            }
+
+            // NOTE: current user's username gets added on the backend if it is not already in the recipients parameter.
+            let body;
+            if(usernames != null){
+                // for a direct chat between 2 or more users
+                body = {
+                    text: firstMessage,
+                    usernames: usernames,
+                }
+            } else {
+                // for a chat within an existing group
+                body = {
+                    text: firstMessage,
+                    group_id: groupId
+                }
+            }
+            let currentUser = GameFuseUser.CurrentUser;
+            const url = `${GameFuse.getBaseURL()}/chats`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                },
+                body: JSON.stringify(body)
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+
+            if (responseOk) {
+                GameFuse.Log("GameFuseUser sendMessage Success");
+
+                // Add (and replace, if applicable) the chat to the front of the chats array (newest chats go first).
+                // Even if it's an existing chat, we want to replace it since the new chat data from the API will be the most up-to-date version.
+                let chatObject = GameFuseJsonHelper.convertJsonToChat(response.data);
+                if(response.data.creator_type === 'Group'){
+                    // group chat
+                    currentUser.groupChats = currentUser.groupChats.filter(chat => chat.getID() !== chatObject.getID());
+                    currentUser.groupChats.unshift(chatObject);
+                } else {
+                    // direct chat
+                    currentUser.directChats = currentUser.directChats.filter(chat => chat.getID() !== chatObject.getID());
+                    currentUser.directChats.unshift(chatObject);
+                }
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? 'Chat and message added!' : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+
+
+        } catch (error) {
+            console.log(error)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    // Use this method to send a message to an existing chat
+    async sendMessage(messageText, callback = undefined){
+        try {
+            if(messageText == null || typeof messageText !== 'string' || messageText === ''){
+                throw('message text must be a string of at least one character!')
+            }
+
+            let body = {
+                message: {
+                    chat_id: this.getID(),
+                    text: messageText
+                },
+            }
+            const url = `${GameFuse.getBaseURL()}/messages`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
+                },
+                body: JSON.stringify(body)
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+
+            if (responseOk) {
+                GameFuse.Log("GameFuseChat sendMessage success");
+                // add the message to the front of the chat object messages array (newest messages go first)
+                this.messages.unshift(GameFuseJsonHelper.convertJsonToMessage(response.data));
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? 'Message sent!' : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    // Use this method to fetch older messages beyond the default 25 per chat that the API sends back.
+    async getOlderMessages(page = 2, callback = undefined){
+        try {
+            if(typeof page !== 'number' || page < 2){
+                throw('page parameter must be a number of 2 or more! page 1 comes back with the default data on sign in.');
+            }
+
+            const url = `${GameFuse.getBaseURL()}/messages/page/${page}?chat_id=${this.getID()}`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'GET',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
+                }
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+
+            if (responseOk) {
+                GameFuse.Log("GameFuseChat getOlderMessages success");
+
+                // loop over these older messages and add them to the end of the messages array, since they are older.
+                // For this to be accurate, the game developer must call this method in order of page number i.e. page 2, then page 3, then page 4, etc., not out of order.
+                response.data.forEach(messageJson => {
+                    this.messages.push(GameFuseJsonHelper.convertJsonToMessage(messageJson));
+                })
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Page ${page} of messages received!` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    // Loads the signed-in player's newest chats (with their newest messages) into
+    // GameFuseUser.CurrentUser.getDirectChats() and getGroupChats(). Call it after sign in and whenever
+    // you want to check for new messages.
+    static async downloadChats(callback = undefined) {
+        try {
+            let currentUser = GameFuseUser.CurrentUser;
+            const url = GameFuse.getBaseURL() + `/chats/page/1`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'GET',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                }
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log("GameFuseChat downloadChats success");
+                currentUser.directChats = response.data.direct_chats.map(chatJson => GameFuseJsonHelper.convertJsonToChat(chatJson));
+                currentUser.groupChats = response.data.group_chats.map(chatJson => GameFuseJsonHelper.convertJsonToChat(chatJson));
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? 'Chats received!' : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error)
+            GameFuseUtilities.HandleCallback(undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    // get chat objects from API, passing a "page number" to get chats other than the most recent 25.
+    static async getOlderChats(page = 2, callback = undefined) {
+        try {
+            if (typeof page !== 'number' || page < 2) {
+                throw ('Page parameter must be a number that is 2 or greater!')
+            }
+
+            let currentUser = GameFuseUser.CurrentUser;
+
+            const url = GameFuse.getBaseURL() + `/chats/page/${page}`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'GET',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                }
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+
+            if (responseOk) {
+                GameFuse.Log("GameFuseChat getOlderChats success");
+
+                // loop over the new chats and add them to the chats array, at the end of the array since they are older.
+                response.data.direct_chats.forEach(chatJson => {
+                    currentUser.directChats.push(GameFuseJsonHelper.convertJsonToChat(chatJson));
+                })
+
+                response.data.group_chats.forEach(chatJson => {
+                    currentUser.groupChats.push(GameFuseJsonHelper.convertJsonToChat(chatJson));
+                })
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Page ${page} of chats received!` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+}
+
+/* ---- V3/gameFuseMessage.js ---- */
+class GameFuseMessage {
+    constructor(id, text, createdAt, user, isRead, readBy) {
+        this.id = id;
+        this.text = text;
+        this.createdAt = createdAt;
+        this.isFromMe = GameFuseUser.CurrentUser.getID() === user.getID();
+        this.user = user
+        this.isRead = isRead
+        this.readBy = readBy
+    }
+
+    getText() {
+        return this.text;
+    }
+
+    getCreatedAt() {
+        return this.createdAt;
+    }
+
+    getUserID() {
+        return this.user?.getID();
+    }
+
+    getUser() {
+        return this.user;
+    }
+
+    getIsFromMe() {
+        return this.isFromMe;
+    }
+    
+    getIsRead() {
+        return this.isRead;
+    }
+    
+    getReadBy() {
+        return this.readBy;
+    }
+    
+    getID() {
+        return this.id;
+    }
+    
+    async markAsRead(callback = undefined) {
+        try {
+            const currentUser = GameFuseUser.CurrentUser;
+            const url = `${GameFuse.getBaseURL()}/messages/${this.getID()}/mark_as_read`;
+    
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                }
+            });
+    
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log('GameFuseMessage markAsRead success');
+                if (!this.getReadBy().includes(currentUser.getID())) {
+                    this.getReadBy().push(currentUser.getID());
+                }
+                this.isRead = true
+            }
+    
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Message marked as read successfully` : response.data,
+                callback,
+                !!responseOk
+            );
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(
+                typeof response !== 'undefined' ? response : undefined,
+                error.message,
+                callback,
+                false
+            );
+        }
+    }
+}
+
+/* ---- V3/gameFuseGroup.js ---- */
+class GameFuseGroup {
+    constructor(id, name, groupType, canAutoJoin, isInviteOnly, maxGroupSize, memberCount, members = [], admins = [], joinRequests = [], invites = [], admins_only_can_create_attributes = true) {
+        this.id = id;
+        this.name = name;
+        this.groupType = groupType;
+        this.canAutoJoin = canAutoJoin;
+        this.isInviteOnly = isInviteOnly;
+        this.maxGroupSize = maxGroupSize;
+        this.memberCount = memberCount;
+        this.members = members; // should include everyone, including admins.
+        this.admins = admins;
+        this.invites = invites;
+        this.joinRequests = joinRequests;
+        this.attributes = [];
+        this.admins_only_can_create_attributes = admins_only_can_create_attributes;
+    };
+
+    getID() {
+        return this.id;
+    }
+
+    getName() {
+        return this.name;
+    }
+
+    getCanAutoJoin() {
+        return this.canAutoJoin;
+    }
+
+    getIsInviteOnly() {
+        return this.isInviteOnly;
+    }
+
+    getMaxGroupSize() {
+        return this.maxGroupSize;
+    }
+
+    getMemberCount() {
+        return this.memberCount;
+    }
+
+    // TODO: without a specific member object, how are we going to be able to include things like joinedAt?
+    getMembers() {
+        // TODO: if the members aren't downloaded yet, should this download them...? No...
+        return this.members;
+    }
+
+    getAdmins() {
+        return this.admins;
+    }
+
+    getJoinRequests() {
+        return this.joinRequests;
+    }
+
+    getInvites() {
+        return this.invites;
+    }
+    
+    getGroupType() {
+        return this.groupType;
+    }
+
+    static async downloadAvailableGroups(callback = undefined) {
+        try {
+            GameFuse.Log('Downloading available group');
+            let currentUser = GameFuseUser.CurrentUser;
+
+            const url = `${GameFuse.getBaseURL()}/groups`
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'GET',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                }
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log("GameFuseGroup download available groups success");
+
+                // add all the groups to the available groups array
+                response.data.groups.forEach((groupData) => {
+                    currentUser.downloadedAvailableGroups.push(GameFuseJsonHelper.convertJsonToGroup(groupData));
+                });
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Successfully downloaded data for ${response.data.length} different groups` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    static async create(attributes, callback = undefined) {
+        try {
+            GameFuse.Log('Creating a group')
+
+            let expectedKeys = ['name', 'maxGroupSize', 'canAutoJoin', 'isInviteOnly'];
+            let actualKeys = Object.keys(attributes)
+
+            let missingKeys = expectedKeys.filter(expectedKey => !actualKeys.includes(expectedKey))
+            if(missingKeys.length > 0){
+                throw(`The attributes hash is missing the following keys: ${missingKeys.join(', ')}`);
+            }
+
+            const url = `${GameFuse.getBaseURL()}/groups`;
+            const data = {
+                name: attributes.name,
+                max_group_size: attributes.maxGroupSize,
+                can_auto_join: attributes.canAutoJoin,
+                is_invite_only: attributes.isInviteOnly,
+                admins_only_can_create_attributes: attributes.admins_only_can_create_attributes,
+                group_type: attributes.groupType || 'default'
+            };
+            let currentUser = GameFuseUser.CurrentUser;
+
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                },
+                body: JSON.stringify(data)
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+
+            let groupObject; // have to declare it up here for it to be present in the HandleCallback function.
+            if (responseOk) {
+                GameFuse.Log("GameFuseGroup create Success");
+                // add this group to the user's groups array
+                groupObject = GameFuseJsonHelper.convertJsonToGroup(response.data);
+                currentUser.groups.unshift(groupObject);
+                currentUser.downloadedAvailableGroups.unshift(groupObject);
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `group with name ${groupObject.getName()} has been created successfully` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    async userIsAdmin(user){
+        let admins = this.getAdmins();
+        if(admins.length === 0){
+            // this means we need to download full data.
+            await this.downloadFullData(() => console.log(`downloaded full data for group '${this.getName()}'`));
+            admins = this.getAdmins();
+        }
+
+        return admins.find(admin => admin.getID() === user.getID());
+    }
+
+    async update(attributesToUpdate, callback = undefined) {
+        try {
+            GameFuse.Log(`Updating group with name ${this.getName()}`);
+            let currentUser = GameFuseUser.CurrentUser;
+
+            if(!(await this.userIsAdmin(currentUser))) {
+                throw('You must be an admin to update a group!')
+            }
+
+            let allowedKeys = ['name', 'maxGroupSize', 'canAutoJoin', 'isInviteOnly'];
+            let actualKeys = Object.keys(attributesToUpdate);
+            let notAllowedKeys = actualKeys.filter(key => !allowedKeys.includes(key))
+
+            if(notAllowedKeys.length > 0) {
+                throw(`The following keys are not allowed in the attributesToUpdate hash for updating a group: ${notAllowedKeys.join(', ')}`);
+            } else if (actualKeys.length === 0) {
+                throw('You must pass at least one updatable key. See docs.')
+            }
+
+            // we could dynamically convert these to snake case using something like str.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);,
+            // but it seems much clearer/more readable to simply create a map like below.
+            let keyMapping = {
+                name: 'name',
+                maxGroupSize: 'max_group_size',
+                canAutoJoin: 'can_auto_join',
+                isInviteOnly: 'is_invite_only'
+            }
+
+            // we can use all the keys in the attributes hash, since we verified that there were no disallowed keys above.
+            let updateParams = {};
+            for (let key in attributesToUpdate) {
+                let snakeCaseKey = keyMapping[key];
+                updateParams[snakeCaseKey] = attributesToUpdate[key];
+            }
+            
+            let data = {group: updateParams}
+            const url = `${GameFuse.getBaseURL()}/groups/${this.getID()}`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                },
+                body: JSON.stringify(data)
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log('GameFuseGroup update Success');
+
+                // update the group object with the response data from the API
+                this.assignAttributes(response.data);
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `group with name ${this.getName()} has been updated successfully` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    async destroy(callback = undefined) {
+        try {
+            GameFuse.Log(`Destroying group with name ${this.getName()}`);
+            let currentUser = GameFuseUser.CurrentUser;
+            if(!(await this.userIsAdmin(currentUser))){
+                throw('You must be an admin to destroy a group!');
+            }
+
+            const url = `${GameFuse.getBaseURL()}/groups/${this.getID()}`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'DELETE',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                }
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log('GameFuseGroup destroy group success');
+                // remove the object from the state.
+                currentUser.groups = currentUser.groups.filter(group => group.getID() !== this.getID());
+                currentUser.downloadedAvailableGroups = currentUser.downloadedAvailableGroups.filter(group => group.getID() !== this.getID());
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `group with name ${this.getName()} has been destroyed successfully` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    async downloadFullData(callback = undefined) {
+        try {
+            GameFuse.Log(`Getting full data for group with name ${this.getName()}`);
+
+            let currentUser = GameFuseUser.CurrentUser;
+            const url = `${GameFuse.getBaseURL()}/groups/${this.getID()}`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'GET',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                },
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log('GameFuseGroup downloadFullData success');
+                // instead of creating a new object, update this object, so that the game developer can continue using the reference they already have from the GroupCache.
+                let data = response.data;
+
+                this.assignAttributes(data);
+
+                // Handle join requests and invites after assigning the above attributes so that we can pass in the updated object instance to create these objects.
+                // Note that this data will not be returned from the API if the current user isn't an admin of the group.
+                if(data.join_requests) { this.joinRequests = data.join_requests.map(joinRequestData => GameFuseJsonHelper.convertJsonToGroupJoinRequest(joinRequestData, this, null)); }
+                if(data.invites) { this.invites = data.invites.map(inviteData => GameFuseJsonHelper.convertJsonToGroupInvite(inviteData, this, null, null)); }
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Full data retrieved successfully for the group with name ${this.getName()}` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    async join(callback = undefined) {
+        try {
+            // don't do the validations here (ex. auto-joinable, etc.), let the backend do it in case something has changed since the group data was pulled.
+            GameFuse.Log(`Current user is attempting to join the group with name ${this.getName()}`);
+            let currentUser = GameFuseUser.CurrentUser;
+
+            const url = `${GameFuse.getBaseURL()}/group_connections`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                },
+                body: JSON.stringify(
+                    {
+                        group_connection: {
+                            group_id: this.getID(),
+                            user_id: currentUser.getID(),
+                            status: 'accepted',
+                            action_type: 'join'
+                        },
+                    }
+                )
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log('GameFuseGroup join success');
+                this.members.unshift(currentUser); // add current user to the members list
+                currentUser.groups.unshift(this); // add this group to the current user's group list
+                this.memberCount += 1; // bump the memberCount by 1
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Successfully joined the group with name ${this.getName()}` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    async requestToJoin(callback = undefined) {
+        try {
+            // don't do the validations here (ex. auto-joinable, etc.), let the backend do it in case something has changed since the group data was pulled.
+            GameFuse.Log(`Current user is requesting to join the group with name ${this.getName()}`);
+            let currentUser = GameFuseUser.CurrentUser;
+
+            const url = `${GameFuse.getBaseURL()}/group_connections`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                },
+                body: JSON.stringify({
+                    group_connection: {
+                        group_id: this.getID(),
+                        user_id: currentUser.getID(),
+                        status: 'pending',
+                        action_type: 'join_request'
+                    },
+                })
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                if(response.data.status === 'accepted'){
+                    GameFuse.Log('GameFuseGroup requestToJoin ==> led to an actual join due to the group being auto joinable.');
+                    // this means that the group was auto-joinable, so the person was automatically made a member.
+                    this.members.unshift(currentUser); // add current user to the members list
+                    currentUser.groups.unshift(this); // add this group to the current user's group list
+                    this.memberCount += 1; // bump the memberCount by 1
+                } else {
+                    GameFuse.Log('GameFuseGroup requestToJoin Success.');
+                    // This is the expected behavior. Make a join request object and add it to their join requests.
+                    currentUser.groupJoinRequests.unshift(GameFuseJsonHelper.convertJsonToGroupJoinRequest(response.data, this, currentUser));
+                }
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Successfully joined the group with name ${this.getName()}` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    async invite(userOrUsername, callback = undefined) {
+        try {
+            let username = (userOrUsername instanceof GameFuseUser) ? userOrUsername.getUsername() : userOrUsername;
+
+            let currentUser = GameFuseUser.CurrentUser;
+            GameFuse.Log(`The current user with username ${currentUser.getUsername()} is inviting user with username ${username} to the group with name ${this.getName()}`);
+
+            const url = `${GameFuse.getBaseURL()}/group_connections`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                },
+                body: JSON.stringify({
+                    group_connection: {
+                        group_id: this.getID(),
+                        inviter_id: currentUser.getID(),
+                        status: 'pending',
+                        action_type: 'invite'
+                    },
+                    username: username
+                })
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log('GameFuseGroup invite sent with success');
+                let personInvitedObj;
+                if(userOrUsername instanceof GameFuseUser){
+                    personInvitedObj = userOrUsername;
+                } else {
+                    // create the data from the api response
+                    personInvitedObj = GameFuseJsonHelper.convertJsonToUser(response.data.user);
+                }
+
+                let groupInvite = GameFuseJsonHelper.convertJsonToGroupInvite(response.data, this, personInvitedObj, currentUser);
+
+                // add the invite to the group.
+                this.invites.unshift(groupInvite);
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Successfully invited user ${username} to the group ${this.getName()}` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    async leave(callback = undefined) {
+        try {
+            let currentUser = GameFuseUser.CurrentUser;
+            GameFuse.Log(`The current user with username ${currentUser.getUsername()} is leaving group ${this.getName()}`);
+
+            const url = `${GameFuse.getBaseURL()}/group_connections/leave/${this.getID()}`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'DELETE',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                }
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log('GameFuseGroup leave success');
+                currentUser.groups = currentUser.groups.filter(group => group.getID() !== this.getID());  // remove the group from myGroups
+                this.members = this.members.filter(member => member.getID() !== currentUser.getID())
+                this.admins = this.admins.filter(admin => admin.getID() !== currentUser.getID())
+                this.memberCount -= 1;
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Successfully left the group with name ${this.getName()}` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    async removeMember(userToRemove, callback = undefined) {
+        try {
+            GameFuse.Log(`Removing user with username ${userToRemove?.getUsername()} from group with name ${this.getName()}`);
+
+            const url = `${GameFuse.getBaseURL()}/group_connections/remove_member/${userToRemove?.getID()}`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
+                },
+                body: JSON.stringify({
+                    group_id: this.getID()
+                })
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log('GameFuseGroup removeMember success');
+                this.members = this.members.filter(member => member.getID() !== userToRemove.getID());
+                this.memberCount -= 1;
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Successfully removed user ${userToRemove?.getUsername()} from the group with name ${this.getName()}` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    async makeMemberAdmin(userObj, callback = undefined) {
+        try {
+            GameFuse.Log(`Making user with username ${userObj?.getUsername()} an admin for the group with name ${this.getName()}`);
+
+            const url = `${GameFuse.getBaseURL()}/group_connections/make_admin/${userObj?.getID()}`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
+                },
+                body: JSON.stringify({
+                    group_id: this.getID()
+                })
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log('GameFuseGroup makeMemberAdmin success');
+
+                // add this user to the admins list
+                this.admins.unshift(userObj);
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Successfully made user with username ${userObj?.getUsername()} an admin for the group with name ${this.getName()}` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    async sendMessage(message, callback = undefined) {
+        return GameFuseChat.sendMessage(this, message, callback)
+    }
+
+    assignAttributes(updatedAttributes) {
+        Object.assign(this, {
+            id: updatedAttributes.id,
+            name: updatedAttributes.name,
+            canAutoJoin: updatedAttributes.can_auto_join,
+            isInviteOnly: updatedAttributes.is_invite_only,
+            maxGroupSize: updatedAttributes.max_group_size,
+            memberCount: updatedAttributes.member_count,
+            members: updatedAttributes.members ? updatedAttributes.members.map(memberData => GameFuseJsonHelper.convertJsonToUser(memberData)) : this.members,
+            admins: updatedAttributes.admins ? updatedAttributes.admins.map(adminData => GameFuseJsonHelper.convertJsonToUser(adminData)) : this.admins
+        });
+    }
+
+    // The group's data as last loaded by getAttributes: [{ id, key, value, creatorId, canEdit }]
+    getLoadedAttributes() {
+        return this.attributes;
+    }
+
+    static attributesFromApi(data) {
+        const list = Array.isArray(data) ? data : (data?.attributes || []);
+        return list.map(attr => ({
+            id: attr.id,
+            key: attr.key,
+            value: attr.value,
+            creatorId: attr.creator_id,
+            canEdit: attr.can_edit,
+        }));
+    }
+
+    /**
+     * Get all attributes of the group
+     */
+    async getAttributes(callback = undefined) {
+        try {
+            GameFuse.Log(`Fetching attributes for group with name ${this.getName()}`);
+            const url = `${GameFuse.getBaseURL()}/groups/${this.getID()}/attributes`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'GET',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken(),
+                },
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log('GameFuseGroup getAttributes success');
+                this.attributes = GameFuseGroup.attributesFromApi(response.data);
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Successfully fetched attributes for group ${this.getName()}` : response.data,
+                callback,
+                !!responseOk
+            );
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(undefined, (error?.message ?? String(error)), callback, false);
+        }
+    }
+
+    /**
+     * Create a new attribute for the group
+     */
+    async createAttribute(attribute, callback = undefined) {
+        try {
+            GameFuse.Log(`Creating a new attribute for group ${this.getName()}`);
+            const url = `${GameFuse.getBaseURL()}/groups/${this.getID()}/add_attribute`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken(),
+                },
+                body: JSON.stringify({
+                    attributes: [attribute],
+                }),
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log('GameFuseGroup createAttribute success');
+                // the server answers with every attribute the group now has
+                this.attributes = GameFuseGroup.attributesFromApi(response.data);
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Successfully created attribute '${attribute.key}' for group ${this.getName()}` : response.data,
+                callback,
+                !!responseOk
+            );
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(undefined, (error?.message ?? String(error)), callback, false);
+        }
+    }
+
+    /**
+     * Modify an existing attribute of the group
+     */
+    async modifyAttribute(key, newValue, callback = undefined) {
+        try {
+            GameFuse.Log(`Modifying attribute '${key}' for group ${this.getName()}`);
+            const url = `${GameFuse.getBaseURL()}/groups/${this.getID()}/modify_attribute`;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'PATCH',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken(),
+                },
+                body: JSON.stringify({
+                    key: key,
+                    value: newValue,
+                }),
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log('GameFuseGroup modifyAttribute success');
+                const attribute = this.attributes.find(attr => attr.key === key);
+                if (attribute) {
+                    attribute.value = newValue;
+                }
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Successfully modified attribute '${key}' for group ${this.getName()}` : response.data,
+                callback,
+                !!responseOk
+            );
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(undefined, (error?.message ?? String(error)), callback, false);
+        }
+    }
+}
+
+/* ---- V3/gameFuseGroupInvite.js ---- */
+class GameFuseGroupInvite {
+
+    constructor(id, group, user, inviter){
+        this.id = id;
+        this.group = group;
+        this.user = user;
+        this.inviter = inviter;
+    }
+    getID() {
+        return this.id;
+    }
+
+    getUser() {
+        return this.user;
+    }
+
+    getGroup() {
+        return this.group;
+    }
+
+    getInviter() {
+        return this.inviter;
+    }
+
+    async update(status, callback = undefined) {
+        if(!this.inviteIsForCurrentUser()){
+            throw('Only the user who was invited can accept or reject this group invite')
+        }
+        if(!['accepted', 'declined'].includes(status)){
+            throw("Status must be either 'accepted' or 'declined'")
+        }
+
+        try {
+            GameFuse.Log(`updating group invite to ${status}`);
+            let currentUser = GameFuseUser.CurrentUser;
+            const url = `${GameFuse.getBaseURL()}/group_connections/${this.getID()}`
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                },
+                body: JSON.stringify({
+                    group_connection: {
+                        status: status,
+                        action_type: 'update'
+                    },
+                    connection_type: 'invite'
+                })
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log("GameFuseGroup update group invite successful");
+
+                // regardless of whether status is 'accepted' or 'rejected', remove invite from the user and the group.
+                let group = this.getGroup();
+                currentUser.groupInvites = currentUser.groupInvites.filter(invite => invite.getID() !== this.getID());
+                group.invites = group.invites.filter(invite => invite.getID() !== this.getID());
+                if(status === 'accepted'){
+                    currentUser.groups.unshift(group); // add this group to the current user's group array
+                    group.members.unshift(currentUser); // add this current user to the group's members array
+                    group.memberCount += 1; // bump the member count by 1
+                }
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Successfully updated group join request status to ${status} for the user with username ${this.getUser().getUsername()}` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    accept(callback = undefined) {
+        return this.update('accepted', callback)
+    }
+
+    decline(callback = undefined) {
+        return this.update('declined', callback)
+    }
+
+    async cancel(callback = undefined) {
+        let currentUser = GameFuseUser.CurrentUser;
+        if (this.getInviter().getID() !== currentUser.getID()) {
+            throw ('Only the user who invited this person can cancel the invite!')
+        }
+
+        try {
+            GameFuse.Log(`canceling group invite`);
+
+            const url = `${GameFuse.getBaseURL()}/group_connections/cancel/${this.getID()}`
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'DELETE',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                }
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log('GameFuseGroupInvite cancelled successfully');
+
+                // remove the invite from the group
+                let group = this.getGroup();
+                group.invites = group.invites.filter(invite => invite.getID() !== this.getID());
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Successfully updated group join request status to ${status} for the user with username ${this.getUser().getUsername()}` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    inviteIsForCurrentUser() {
+        let inviteUserID = this.getUser().getID()
+        let currentUserID = GameFuseUser.CurrentUser.getID();
+
+        return inviteUserID === currentUserID;
+    }
+}
+
+/* ---- V3/gameFuseGroupJoinRequest.js ---- */
+class GameFuseGroupJoinRequest {
+
+    constructor(id, group, user) {
+        this.id = id;
+        this.group = group;
+        this.user = user;
+    }
+
+    getID() {
+        return this.id;
+    }
+
+    getUser() {
+        return this.user;
+    }
+
+    getGroup() {
+        return this.group;
+    }
+
+    async update(status, callback = undefined) {
+        if(!this.currentUserIsAdmin()){
+            throw('Only group admins can accept or reject group join requests')
+        }
+
+        try {
+            GameFuse.Log(`updating group join request to ${status}`);
+
+
+            const url = `${GameFuse.getBaseURL()}/group_connections/${this.getID()}`
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
+                },
+                body: JSON.stringify({
+                    group_connection: {
+                        status: status,
+                        action_type: 'update'
+                    },
+                    connection_type: 'join_request'
+                })
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log("GameFuseGroup update group connection successful");
+
+                // regardless of whether status is 'accepted' or 'declined', remove join request from group.
+                let group = this.getGroup();
+                group.joinRequests = group.joinRequests.filter(joinRequest => joinRequest.getID() !== this.getID());
+                if(status === 'accepted'){
+                    // add the user to the group members state array, bump up the member count.
+                    let user = this.getUser();
+                    group.members.unshift(user);
+                    group.memberCount += 1;
+                }
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Successfully updated group join request status to ${status} for the user with username ${this.getUser().getUsername()}` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    accept(callback = undefined) {
+        return this.update('accepted', callback)
+    }
+
+    decline(callback = undefined) {
+        return this.update('declined', callback)
+    }
+
+    // cancel(callback). The old form cancel(status, callback) still works; status was never used.
+    async cancel(status = undefined, callback = undefined) {
+        if (typeof status === 'function') { callback = status; }
+        let currentUser = GameFuseUser.CurrentUser;
+        if(currentUser.getID() !== this.getUser().getID()) {
+            throw('Only the person who sent this join request can cancel it!')
+        }
+
+        try {
+            GameFuse.Log(`canceling group join request`);
+
+            const url = `${GameFuse.getBaseURL()}/group_connections/cancel/${this.getID()}`
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'DELETE',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                }
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log('GameFuseGroupJoinRequest deleted successfully');
+
+                // remove join request from user's array
+                currentUser.groupJoinRequests = currentUser.groupJoinRequests.filter(joinRequest => joinRequest.getID() !== this.getID());
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? `Successfully updated group join request status to ${status} for the user with username ${this.getUser().getUsername()}` : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    currentUserIsAdmin() {
+        let adminIDs = this.getGroup().getAdmins().map(admin => admin.getID());
+        let currentUserID = GameFuseUser.CurrentUser.getID();
+
+        return adminIDs.includes(currentUserID)
+    }
+}
+
+/* ---- V3/gameFuseGameRound.js ---- */
+class GameFuseGameRound {
+    constructor(id, gameID, gameType, startTime, endTime, score, place, metadata, multiplayerGameRoundID, rankings = null) {
+        this.id = id;
+        this.gameID = gameID;
+        this.gameType = gameType;
+        this.startTime = startTime;
+        this.endTime = endTime;
+        this.score = score;
+        this.place = place;
+        this.metadata = metadata;
+        this.multiplayerGameRoundID = multiplayerGameRoundID;
+        this.rankings = rankings;
+    }
+
+    getID() {
+        return this.id;
+    }
+
+    getGameID() {
+        return this.gameID;
+    }
+
+    getGameType() {
+        return this.gameType;
+    }
+
+    getStartTime() {
+        return this.startTime;
+    }
+
+    getEndTime() {
+        return this.endTime;
+    }
+
+    getDuration() {
+        if(this.getEndTime() == null || this.getStartTime() == null){
+            return undefined;
+        } else {
+            // getTime() returns time in milliseconds, so divide by 1000 to get actual seconds
+            return (this.getEndTime().getTime() - this.getStartTime().getTime()) / 1000
+        }
+    }
+
+    getScore() {
+        return this.score;
+    }
+
+    getPlace() {
+        return this.place;
+    }
+
+    getMetadata() {
+        return this.metadata;
+    }
+
+    getMultiplayerGameRoundID() {
+        return this.multiplayerGameRoundID;
+    }
+
+    isMultiplayer() {
+        return this.multiplayerGameRoundID != null; // if there is an ID, this will return true. If it is null or undefined, it will return false.
+
+    }
+
+    getRankings() {
+        return this.rankings;
+    }
+
+    getNumberOfPlayers() {
+        if(this.isMultiplayer()){
+            return this.getRankings().length; // multiplayer games have 1 entry for each player in the `rankings` array.
+        } else {
+            return 1; // single player games have only 1 player
+        }
+    }
+
+    // originalMultiplayerRound => the game round to which we are adding more players (optional)
+    // otherUserObj => the player that we are adding (optional)
+    // createOptions => hash of attributes that the game round will be created with.
+    static async create(createOptions, callback = null, otherUserObj = null, originalMultiplayerRound = null) { // otherUserObj is 3rd parameter because it will not be used by game developers
+        try {
+            GameFuse.Log('Creating a game round')
+
+            let allowedKeys = ['gameType', 'gameUserID', 'metadata', 'startTime', 'endTime', 'multiplayer', 'multiplayerGameRoundID', 'place', 'score'];
+            let requiredKeys = ['gameType', 'gameUserID']
+            // a round is for the signed-in player unless told otherwise
+            if (createOptions.gameUserID == null) {
+                createOptions = { ...createOptions, gameUserID: (otherUserObj || GameFuseUser.CurrentUser).getID() };
+            }
+            let actualKeys = Object.keys(createOptions);
+
+            let notAllowedKeys = actualKeys.filter(key => !allowedKeys.includes(key));
+            let missingKeys = requiredKeys.filter(requiredKey => !actualKeys.includes(requiredKey));
+
+            if(notAllowedKeys.length > 0) {
+                throw(`the following keys are not allowed in the options hash for creating a game round: ${notAllowedKeys.join(', ')}`)
+            } else if (missingKeys.length > 0) {
+                throw(`The options hash is missing the following required keys: ${missingKeys.join(', ')}`);
+            }
+
+            let isForMultiplayer = !!(createOptions.multiplayer || createOptions.multiplayerGameRoundID);
+
+            // we can use all the keys in the createOptions hash at this point, since we verified that there were no disallowed keys above.
+            // however, we will skip over 'multiplayer', since it is handled above and is not an explicit attribute of the game round that belongs in createParams.
+
+            let createParams = {};
+            for (let camelCaseKey in createOptions) {
+                if(camelCaseKey === 'multiplayer') { continue }
+                let snakeCaseKey = this.gameRoundOptionsKeyMapping()[camelCaseKey];
+                createParams[snakeCaseKey] = createOptions[camelCaseKey];
+            }
+
+            let data = { game_round: createParams, multiplayer: isForMultiplayer }
+            const url = `${GameFuse.getBaseURL()}/game_rounds`;
+
+            let currentUser = GameFuseUser.CurrentUser;
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                },
+                body: JSON.stringify(data)
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+
+            if (responseOk) {
+                GameFuse.Log("GameFuseGameRound create Success");
+
+                // add this to the user's game rounds array
+                let userToModify = otherUserObj || currentUser;
+                let createdGameRound = GameFuseJsonHelper.convertJsonToGameRound(response.data);
+
+                userToModify.gameRounds.unshift(createdGameRound);
+
+                if(createOptions.multiplayerGameRoundID && originalMultiplayerRound){
+                    // this means that we are adding a player to an existing multiplayer round object,
+                    // so we must update the rankings attribute on the original multiplayer round to include this new player.
+                    originalMultiplayerRound.rankings = createdGameRound.rankings;
+                }
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? 'Game round created!' : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
+    }
+
+    addPlayer(userObjToAdd, extraMetadata = null, callback = null) {
+        if(!this.isMultiplayer()){
+            throw('Cannot add another player to a single player round!');
+        }
+
+        let createOptions = {
+            multiplayer: true,
+            multiplayerGameRoundID: this.getMultiplayerGameRoundID(),
+            gameUserID: userObjToAdd.getID(),
+            metadata: extraMetadata,
+            gameType: this.getGameType()
+        }
+
+        return this.constructor.create(createOptions, callback, userObjToAdd, this);
+    }
+
+    async update(attributesToUpdate, callback = undefined) {
+        try {
+            GameFuse.Log('Creating a game round')
+
+            // a more limited set of keys than the create endpoint
+            let allowedKeys = ['metadata', 'startTime', 'endTime', 'place', 'score'];
+            let actualKeys = Object.keys(attributesToUpdate);
+
+            let notAllowedKeys = actualKeys.filter(key => !allowedKeys.includes(key));
+
+            if (notAllowedKeys.length > 0) {
+                throw (`the following keys are not allowed in the options hash for creating a game round: ${notAllowedKeys.join(', ')}`)
+            }
+
+            // we can use all the keys in the attributesToUpdate hash at this point, since we verified that there were no disallowed keys above.
+            let updateParams = {};
+            for (let camelCaseKey in attributesToUpdate) {
+                let snakeCaseKey = this.constructor.gameRoundOptionsKeyMapping()[camelCaseKey];
+                updateParams[snakeCaseKey] = attributesToUpdate[camelCaseKey];
+            }
+
+            let data = {game_round: updateParams}
+
+            const url = `${GameFuse.getBaseURL()}/game_rounds/${this.getID()}`;
+
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
+                },
+                body: JSON.stringify(data)
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+
+            if (responseOk) {
+                GameFuse.Log("GameFuseGameRound update Success");
+
+                // update the game round object with the response data returned from the API
+                let updatedRoundData = response.data;
+                Object.assign(this, {
+                    id: updatedRoundData.id,
+                    gameID: updatedRoundData.game_id,
+                    gameType: updatedRoundData.game_type,
+                    startTime: updatedRoundData.start_time && new Date(updatedRoundData.start_time),
+                    endTime: updatedRoundData.end_time && new Date(updatedRoundData.end_time),
+                    score: updatedRoundData.score,
+                    place: updatedRoundData.place,
+                    metadata: updatedRoundData.metadata,
+                    multiplayerGameRoundID: updatedRoundData.multiplayer_game_round_id,
+                    rankings: updatedRoundData.multiplayer_game_round_id == null ? [] : this.constructor.buildRankings(updatedRoundData.rankings)
+                })
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? 'game round has been created successfully' : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
     }
 
 
-    static async processRequest(url, options) {
-      const response = await fetch(url, options);
-      const data = await response.json();
+    async destroy(callback = undefined) {
+        try {
+            GameFuse.Log('Destroying game round');
 
-      response.data = data;
-      return response;
+            const url = `${GameFuse.getBaseURL()}/game_rounds/${this.getID()}`;
+            let currentUser = GameFuseUser.CurrentUser;
+
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'DELETE',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                }
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log('GameFuseGameRound destroy game round success');
+
+                // remove the object from the state.
+                currentUser.gameRounds = currentUser.gameRounds.filter(gameRound => gameRound.getID() !== this.getID());
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? 'Game Round destroyed successfully' : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
+        }
     }
 
+    // Loads the signed-in player's game rounds (newest first, 100 a page) into GameFuseUser.CurrentUser.getGameRounds().
+    // options: { gameType, page }. Both are optional.
+    static async downloadGameRounds(callback = undefined, options = {}) {
+        try {
+            let currentUser = GameFuseUser.CurrentUser;
+            const query = new URLSearchParams();
+            if (options.gameType) query.set('game_type', options.gameType);
+            if (options.page) query.set('page', String(options.page));
+            const url = `${GameFuse.getBaseURL()}/game_rounds${query.toString() ? `?${query}` : ''}`;
 
-    static async requestIsOk(response){
-        const data = response.data
-        if (data && data.error && data.error.length > 0) {
-            return false
+            const response = await GameFuseUtilities.processRequest(url, {
+                method: 'GET',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authentication-token': currentUser.getAuthenticationToken()
+                }
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log('GameFuseGameRound downloadGameRounds success');
+                const rounds = response.data.game_rounds.map(roundData => GameFuseJsonHelper.convertJsonToGameRound(roundData));
+                if (options.page && options.page > 1) {
+                    currentUser.gameRounds.push(...rounds);
+                } else {
+                    currentUser.gameRounds = rounds;
+                }
+            }
+
+            GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? 'Game rounds received!' : response.data, // message from the api
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            console.log(error);
+            GameFuseUtilities.HandleCallback(undefined, (error?.message ?? String(error)), callback, false)
         }
-        return response.ok
+    }
+
+    static buildRankings(apiData) {
+        if (apiData == null) return [];
+        return apiData.map(rankingData => {
+            return {
+                score: rankingData.score,
+                place: rankingData.place,
+                startTime: rankingData.start_time && new Date(rankingData.start_time),
+                endTime: rankingData.end_time && new Date(rankingData.end_time),
+                user: GameFuseJsonHelper.convertJsonToUser(rankingData.user)
+            }
+        })
+    }
+
+    static gameRoundOptionsKeyMapping() {
+        return {
+            gameId: 'game_id',
+            gameUserID: 'game_user_id',
+            multiplayerGameRoundID: 'multiplayer_game_round_id',
+            gameType: 'game_type',
+            place: 'place',
+            score: 'score',
+            startTime: 'start_time',
+            endTime: 'end_time',
+            metadata: 'metadata'
+        }
     }
 }
 
@@ -2765,3 +5159,5 @@ if (typeof module !== "undefined" && module.exports) {
     };
 }
 /* ---- end of GameFuse Multiplayer ---- */
+
+if (typeof module !== "undefined" && module.exports) { module.exports = { GameFuse, GameFuseUser, GameFuseStoreItem, GameFuseLeaderboardEntry, GameFuseUtilities, GameFuseException, GameFuseJsonHelper, GameFuseFriendRequest, GameFuseChat, GameFuseMessage, GameFuseGroup, GameFuseGroupInvite, GameFuseGroupJoinRequest, GameFuseGameRound, GameFuseErrors, GameFuseMultiplayer, GameFuseRoom, GameFuseMsgpack }; }

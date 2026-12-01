@@ -18,7 +18,7 @@ class GameFuseMessage {
     }
 
     getUserID() {
-        return this.userId;
+        return this.user?.getID();
     }
 
     getUser() {

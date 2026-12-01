@@ -111,7 +111,7 @@ class GameFuseJsonHelper {
             return this.convertJsonToGroupJoinRequest(joinRequestData, gameFuseGroup, null);
         })
 
-        groupData.invites = groupData.invites == null ? [] : groupData.invites.map(inviteData => {
+        gameFuseGroup.invites = groupData.invites == null ? [] : groupData.invites.map(inviteData => {
             return this.convertJsonToGroupInvite(inviteData, gameFuseGroup, null)
         });
 
@@ -147,12 +147,12 @@ class GameFuseJsonHelper {
             gameRoundData.game_id,
             gameRoundData.game_type,
             gameRoundData.start_time && new Date(gameRoundData.start_time),
-            gameRoundData.end_time && new Date(gameRoundData),
+            gameRoundData.end_time && new Date(gameRoundData.end_time),
             gameRoundData.score,
             gameRoundData.place,
             gameRoundData.metadata,
             gameRoundData.multiplayer_game_round_id,
-            gameRoundData.multiplayer_game_round_id && GameFuseGameRound.buildRankings(gameRoundData.rankings)
+            gameRoundData.multiplayer_game_round_id && gameRoundData.rankings ? GameFuseGameRound.buildRankings(gameRoundData.rankings) : null
         );
     }
 
@@ -168,6 +168,16 @@ class GameFuseJsonHelper {
         let groupInvitesData = apiData.group_invites;
         let groupJoinRequestsData = apiData.group_join_requests;
         let gameRoundsData = apiData.game_rounds;
+
+        // custom data and bought store items (sent on sign in, sign up and refreshUserData)
+        if (apiData.game_user_attributes != null) {
+            userObj.attributes = GameFuseJsonHelper.formatUserAttributes(apiData.game_user_attributes);
+        }
+        if (apiData.game_user_store_items != null) {
+            userObj.purchasedStoreItems = apiData.game_user_store_items.map(item => new GameFuseStoreItem(
+                item.name, item.category, item.description, parseInt(item.cost), parseInt(item.id), item.icon_url
+            ));
+        }
 
         if(friendsData != null) {
             userObj.friends = friendsData.map(friendData => {

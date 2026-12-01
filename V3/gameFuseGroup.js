@@ -9,8 +9,8 @@ class GameFuseGroup {
         this.memberCount = memberCount;
         this.members = members; // should include everyone, including admins.
         this.admins = admins;
-        this.invites = joinRequests;
-        this.joinRequests = invites;
+        this.invites = invites;
+        this.joinRequests = joinRequests;
         this.attributes = [];
         this.admins_only_can_create_attributes = admins_only_can_create_attributes;
     };
@@ -93,7 +93,7 @@ class GameFuseGroup {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -148,7 +148,7 @@ class GameFuseGroup {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -225,7 +225,7 @@ class GameFuseGroup {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -262,7 +262,7 @@ class GameFuseGroup {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -302,7 +302,7 @@ class GameFuseGroup {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -347,7 +347,7 @@ class GameFuseGroup {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -397,7 +397,7 @@ class GameFuseGroup {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -451,7 +451,7 @@ class GameFuseGroup {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -486,7 +486,7 @@ class GameFuseGroup {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -521,7 +521,7 @@ class GameFuseGroup {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -557,7 +557,7 @@ class GameFuseGroup {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -578,6 +578,22 @@ class GameFuseGroup {
         });
     }
 
+    // The group's data as last loaded by getAttributes: [{ id, key, value, creatorId, canEdit }]
+    getLoadedAttributes() {
+        return this.attributes;
+    }
+
+    static attributesFromApi(data) {
+        const list = Array.isArray(data) ? data : (data?.attributes || []);
+        return list.map(attr => ({
+            id: attr.id,
+            key: attr.key,
+            value: attr.value,
+            creatorId: attr.creator_id,
+            canEdit: attr.can_edit,
+        }));
+    }
+
     /**
      * Get all attributes of the group
      */
@@ -596,11 +612,7 @@ class GameFuseGroup {
             const responseOk = await GameFuseUtilities.requestIsOk(response);
             if (responseOk) {
                 GameFuse.Log('GameFuseGroup getAttributes success');
-                this.attributes = response.data.map(attr => ({
-                    key: attr.key,
-                    value: attr.value,
-                    others_can_edit: attr.others_can_edit,
-                }));
+                this.attributes = GameFuseGroup.attributesFromApi(response.data);
             }
 
             GameFuseUtilities.HandleCallback(
@@ -611,7 +623,7 @@ class GameFuseGroup {
             );
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(undefined, error.message, callback, false);
+            GameFuseUtilities.HandleCallback(undefined, (error?.message ?? String(error)), callback, false);
         }
     }
 
@@ -636,7 +648,8 @@ class GameFuseGroup {
             const responseOk = await GameFuseUtilities.requestIsOk(response);
             if (responseOk) {
                 GameFuse.Log('GameFuseGroup createAttribute success');
-                this.attributes.push(attribute);
+                // the server answers with every attribute the group now has
+                this.attributes = GameFuseGroup.attributesFromApi(response.data);
             }
 
             GameFuseUtilities.HandleCallback(
@@ -647,7 +660,7 @@ class GameFuseGroup {
             );
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(undefined, error.message, callback, false);
+            GameFuseUtilities.HandleCallback(undefined, (error?.message ?? String(error)), callback, false);
         }
     }
 
@@ -687,7 +700,7 @@ class GameFuseGroup {
             );
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(undefined, error.message, callback, false);
+            GameFuseUtilities.HandleCallback(undefined, (error?.message ?? String(error)), callback, false);
         }
     }
 }

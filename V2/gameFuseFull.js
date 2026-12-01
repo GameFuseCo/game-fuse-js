@@ -165,7 +165,7 @@ class GameFuse {
     async signInRoutine(email, password, callback = undefined) {
         this.Log(`GameFuse Sign In: ${email}`);
         if (GameFuse.getGameId() == null) {
-            throw new Error("Please set up your game with PainLessAuth.SetUpGame before signing in users");
+            throw new Error("Please set up your game with GameFuse.setUpGame before signing in users");
         }
         const formData = new FormData();
         formData.append("email", email);
@@ -204,7 +204,7 @@ class GameFuse {
     async signUpRoutine(email, password, password_confirmation, username, callback = undefined) {
         console.log("GameFuse Sign Up: " + email);
         if (GameFuse.getGameId() == null)
-            throw new GameFuseException("Please set up your game with PainLessAuth.SetUpGame before signing up users");
+            throw new GameFuseException("Please set up your game with GameFuse.setUpGame before signing up users");
 
         const form = new FormData();
         form.append("email", email);
@@ -303,7 +303,7 @@ class GameFuse {
     async sendPasswordResetEmailRoutine(email, callback = undefined) {
         this.Log(`GameFuse Send Password Reset: ${email}`);
         if (GameFuse.getGameId() == null) {
-            throw new Error("Please set up your game with PainLessAuth.SetUpGame before signing in users");
+            throw new Error("Please set up your game with GameFuse.setUpGame before signing in users");
         }
         const parameters = "?game_token=" + GameFuse.getGameToken() + "&game_id=" + GameFuse.getGameId().toString() + "&email=" + email;
         const url = GameFuse.getBaseURL() + "/games/" + GameFuse.getGameId() + "/forget_password" + parameters;

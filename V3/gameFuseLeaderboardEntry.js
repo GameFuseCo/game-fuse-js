@@ -25,21 +25,28 @@ class GameFuseLeaderboardEntry {
         return this.created_at
     }
 
+    // The extra values saved with the entry, as an object: { deaths: 3 }
     getExtraAttributes() {
-        const dictionary = this.extra_attributes
-            .replace("\\", "")
-            .replace("{", "")
-            .replace("}", "")
-            .replace(", ", ",")
-            .replace(": ", ":")
-            .split(",")
-            .map(part => part.split(":"))
-            .filter(part => part.length === 2)
-            .reduce((acc, [key, value]) => {
-                acc[key.replace("\"", "")] = value.replace("\"", "");
-                return acc;
-            }, {});
-        return dictionary;
+        let extra = this.extra_attributes;
+        if (extra == null || extra === "") return {};
+        if (typeof extra === "object") return extra;
+        try {
+            // the server can hand it back as JSON inside a JSON string
+            let parsed = JSON.parse(extra);
+            for (let i = 0; i < 3 && typeof parsed === "string"; i++) parsed = JSON.parse(parsed);
+            return parsed && typeof parsed === "object" ? parsed : {};
+        } catch {
+            // entries saved by old versions of this SDK: {"deaths": three}
+            return String(extra)
+                .replace(/[{}\\]/g, "")
+                .split(",")
+                .map(part => part.split(":"))
+                .filter(part => part.length === 2)
+                .reduce((acc, [key, value]) => {
+                    acc[key.replace(/"/g, "").trim()] = value.replace(/"/g, "").trim();
+                    return acc;
+                }, {});
+        }
     }
 
     // method to get a user's full profile data
@@ -75,7 +82,7 @@ class GameFuseLeaderboardEntry {
     //         }
     //     } catch (error) {
     //         console.log(error)
-    //         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+    //         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
     //     }
     //     // this.user = userObject
     //

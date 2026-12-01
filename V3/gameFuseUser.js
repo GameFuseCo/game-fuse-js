@@ -17,7 +17,7 @@ class GameFuseUser {
         // All of the below data attributes are set on subsequent requests, after initialization of the object, so we don't need to instantiate them
         // with anything other than empty data structures to show visually/semantically that they are indeed set eventually.
         this.dirtyAttributes = {};
-        this.attributes = [];
+        this.attributes = {};
         this.purchasedStoreItems = [];
         this.leaderboardEntries = [];
         this.friends = [];
@@ -221,7 +221,7 @@ class GameFuseUser {
         }
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false);
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false);
       }
     }
 
@@ -250,14 +250,14 @@ class GameFuseUser {
           GameFuse.Log("GameFuseUser Set Credits Success: " + credits.toString());
 
           
-          this.setCreditsInternal(parseInt(json.credits));
+          this.setCreditsInternal(parseInt(response.data.credits));
         } else {
           GameFuse.Log("GameFuseUser Set Credits Failure: " + credits.toString());
         }
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Credits Added!", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false);
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false);
       }
     }
 
@@ -285,12 +285,12 @@ class GameFuseUser {
         if (responseOk) {
           GameFuse.Log("GameFuseUser Add Score Succcess: " + score.toString());
 
-          this.SetScoreInternal(parseInt(response.data.score));
+          this.setScoreInternal(parseInt(response.data.score));
         }
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Score has been added to user", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false);
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false);
       }
     }
 
@@ -318,12 +318,12 @@ class GameFuseUser {
         if (responseOk) {
           GameFuse.Log("GameFuseUser Set Score Success: " + score.toString());
 
-          this.SetScoreInternal(parseInt(response.data.score));
+          this.setScoreInternal(parseInt(response.data.score));
         }
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined,"Score has been set for user", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
       }
     }
 
@@ -376,7 +376,7 @@ class GameFuseUser {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -397,11 +397,11 @@ class GameFuseUser {
     }
 
     getAttributesKeys() {
-      return this.attributes.keys();
+      return Object.keys(this.attributes);
     }
 
     getAttributeValue(key) {
-      if (this.attributes[key]) {
+      if (this.attributes[key] != null) {
         return this.attributes[key];
       } else {
         return "";
@@ -420,7 +420,7 @@ class GameFuseUser {
     }
 
     async syncLocalAttributes(callback= undefined) {
-      this.setAttributes(this.attributes, callback, true);
+      return this.setAttributes(this.dirtyAttributes, callback, true);
     }
 
     getDirtyAttributes(){
@@ -458,15 +458,12 @@ class GameFuseUser {
         if (responseOk) {
           GameFuse.Log("GameFuseUser Set Attributes Success: " + key);
           this.attributes[key] = value;
-          for (const [attributeKey, attributeValue] of Object.entries(this.attributes)) {
-            console.log(attributeKey + "," + attributeValue);
-          }
         }
 
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined,"Attribute has been added to user", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
       }
     }
 
@@ -484,7 +481,9 @@ class GameFuseUser {
 
         const url = GameFuse.getBaseURL() + "/users/" + currentUser.getID() + "/add_game_user_attribute";
 
-        const preparedAttributes = Object.entries(this.attributes).map(([key, value]) => ({ key, value }));
+        // syncLocalAttributes sends the ones changed with setAttributeLocal; setAttributes sends the ones passed in
+        const toSend = isFromSync ? this.dirtyAttributes : (newAttributes || {});
+        const preparedAttributes = Object.entries(toSend).map(([key, value]) => ({ key, value }));
         const body = JSON.stringify({"attributes": preparedAttributes });
 
         const response = await GameFuseUtilities.processRequest(url, {
@@ -499,12 +498,8 @@ class GameFuseUser {
         const responseOk = await GameFuseUtilities.requestIsOk(response);
         if (responseOk) {
 
-          for (const [key, value] of Object.entries(newAttributes)) {
+          for (const [key, value] of Object.entries(toSend)) {
             this.attributes[key] = value;
-          }
-
-          for (const [attributeKey, attributeValue] of Object.entries(this.attributes)) {
-            console.log(attributeKey + "," + attributeValue);
           }
 
           if (isFromSync){
@@ -512,10 +507,10 @@ class GameFuseUser {
           }
         }
 
-        GameFuseUtilities.HandleCallback(response, "Attribute has been added to user", callback, true);
+        GameFuseUtilities.HandleCallback(response, responseOk ? "Attributes have been added to user" : response.data, callback, !!responseOk);
       } catch (error) {
         console.log(error);
-        GameFuseUtilities.HandleCallback(undefined, error.message, callback, false);
+        GameFuseUtilities.HandleCallback(undefined, (error?.message ?? String(error)), callback, false);
       }
     }
 
@@ -532,10 +527,10 @@ class GameFuseUser {
 
         let currentUser = GameFuseUser.CurrentUser;
 
-        const url = GameFuse.getBaseURL() + "/users/" + currentUser.getID() + "/remove_game_user_attributes" + `?game_user_attribute_key=${key}`;
+        const url = GameFuse.getBaseURL() + "/users/" + currentUser.getID() + "/remove_game_user_attribute" + `?game_user_attribute_key=${encodeURIComponent(key)}`;
 
         const response = await GameFuseUtilities.processRequest(url, {
-          method: 'GET',
+          method: 'DELETE',
           headers: {
             'Content-Type': 'application/json',
             'authentication-token': currentUser.getAuthenticationToken()
@@ -552,7 +547,7 @@ class GameFuseUser {
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined,"Attribute has been removed", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
       }
     }
 
@@ -563,9 +558,9 @@ class GameFuseUser {
 
     purchaseStoreItem(storeItem, callback = undefined) {
       if (storeItem instanceof GameFuseStoreItem) {
-        this.purchaseStoreItemRoutine(storeItem.getId(), callback);
+        return this.purchaseStoreItemRoutine(storeItem.getId(), callback);
       } else {
-        this.purchaseStoreItemRoutine(storeItem, callback);
+        return this.purchaseStoreItemRoutine(storeItem, callback);
       }
     }
 
@@ -619,15 +614,15 @@ class GameFuseUser {
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Store Item has been purchased by user", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
       }
     }
 
     removeStoreItem(storeItemID, reimburseUser, callback = undefined) {
       if (storeItemID instanceof GameFuseStoreItem) {
-        removeStoreItemRoutine(storeItemID.getId(), reimburseUser, callback);
+        return this.removeStoreItemRoutine(storeItemID.getId(), reimburseUser, callback);
       } else {
-        removeStoreItemRoutine(storeItemID, reimburseUser, callback);
+        return this.removeStoreItemRoutine(storeItemID, reimburseUser, callback);
       }
     }
 
@@ -683,12 +678,12 @@ class GameFuseUser {
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Store Item has been removed", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
       }
     }
 
     addLeaderboardEntry(leaderboardName, score, extraAttributes = null, callback = undefined) {
-      this.addLeaderboardEntryRoutine(leaderboardName, score, extraAttributes, callback);
+      return this.addLeaderboardEntryRoutine(leaderboardName, score, extraAttributes, callback);
     }
 
     async addLeaderboardEntryRoutine(leaderboardName, score, extraAttributes, callback = undefined) {
@@ -701,15 +696,12 @@ class GameFuseUser {
           );
         }
 
-        const extraAttributesList = [];
-        for (const [key, value] of Object.entries(extraAttributes)) {
-          extraAttributesList.push(`"${key.toString()}": ${value.toString()}`);
-        }
-        const extraAttributesJson = `{${extraAttributesList.join(", ")}}`;
+        const extraAttributesJson = JSON.stringify(extraAttributes || {});
 
         const form = new FormData();
         form.append("leaderboard_name", leaderboardName);
         form.append("extra_attributes", extraAttributesJson);
+        form.append("metadata", extraAttributesJson); // the name the v3 server stores it under
         form.append("score", score);
 
         const url = GameFuse.getBaseURL() + "/users/" + GameFuseUser.CurrentUser.id + "/add_leaderboard_entry";
@@ -730,12 +722,12 @@ class GameFuseUser {
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Leaderboard Entry Has Been Added", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
       }
     }
 
     clearLeaderboardEntries(leaderboardName, callback = undefined) {
-      clearLeaderboardEntriesRoutine(leaderboardName, callback);
+      return this.clearLeaderboardEntriesRoutine(leaderboardName, callback);
     }
 
     async clearLeaderboardEntriesRoutine(leaderboardName, callback = undefined) {
@@ -769,12 +761,12 @@ class GameFuseUser {
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Leaderboard Entries Have Been Cleared", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
       }
     }
 
     getLeaderboard(limit, onePerUser, callback = undefined) {
-      this.getLeaderboardRoutine(limit, onePerUser, callback);
+      return this.getLeaderboardRoutine(limit, onePerUser, callback);
     }
 
     async getLeaderboardRoutine(limit, onePerUser, callback = undefined) {
@@ -791,7 +783,7 @@ class GameFuseUser {
           "?limit=" +
           limit.toString() +
           "&one_per_user=" +
-          onePerUser.toString();
+          (onePerUser === true || String(onePerUser).toLowerCase() === "true" ? "True" : "False"); // the server reads "True"
 
         const url =
           GameFuse.getBaseURL() +
@@ -817,7 +809,7 @@ class GameFuseUser {
               storeItem["username"],
               parseInt(storeItem["score"]),
               storeItem["leaderboard_name"],
-              storeItem["extra_attributes"],
+              storeItem["metadata"] ?? storeItem["extra_attributes"],
               parseInt(storeItem["game_user_id"]),
               storeItem["created_at"]
             ));
@@ -827,12 +819,12 @@ class GameFuseUser {
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "Store Item has been removed", callback, true);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
       }
     }
     
     async refreshUserData(callback, dataTypes){
-        await downloadFullData(callback, dataTypes)
+        await this.downloadFullData(callback, dataTypes)
     }
 
     async downloadFullData(callback, dataTypes = null) {
@@ -867,13 +859,13 @@ class GameFuseUser {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
     
     async deleteUser(callback = undefined) {
       try {
-        GameFuse.Log("GameFuseUser Destroying CurrentUser: " + leaderboardName);
+        GameFuse.Log("GameFuseUser Destroying CurrentUser");
     
         if (GameFuse.getGameId() == null) {
           throw new GameFuseException(
@@ -888,20 +880,19 @@ class GameFuseUser {
           method: 'DELETE',
           headers: {
             'authentication-token': GameFuseUser.CurrentUser.getAuthenticationToken()
-          },
-          body: form
+          }
         });
     
         const responseOk = await GameFuseUtilities.requestIsOk(response)
         if (responseOk) {
           GameFuse.Log("GameFuseUser deleted and all data cleared " );
+          GameFuse.resetGlobalVariables();
         }
-        GameFuse.resetGlobalVariables();
     
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, "CurrentUser has been removed", callback, true);
+        GameFuseUtilities.HandleCallback(response, responseOk ? "CurrentUser has been removed" : response.data, callback, !!responseOk);
       } catch (error) {
         console.log(error)
-        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+        GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
       }
     }
 }

@@ -66,7 +66,7 @@ class GameFuseGroupJoinRequest {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
@@ -78,7 +78,9 @@ class GameFuseGroupJoinRequest {
         return this.update('declined', callback)
     }
 
-    async cancel(status, callback = undefined) {
+    // cancel(callback). The old form cancel(status, callback) still works; status was never used.
+    async cancel(status = undefined, callback = undefined) {
+        if (typeof status === 'function') { callback = status; }
         let currentUser = GameFuseUser.CurrentUser;
         if(currentUser.getID() !== this.getUser().getID()) {
             throw('Only the person who sent this join request can cancel it!')
@@ -112,7 +114,7 @@ class GameFuseGroupJoinRequest {
             )
         } catch (error) {
             console.log(error);
-            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, error.message, callback, false)
+            GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, (error?.message ?? String(error)), callback, false)
         }
     }
 
