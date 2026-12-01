@@ -6,6 +6,7 @@ Use Game Fuse Javascript in your JS Game project to easily add authenticaion, us
 - **Realtime multiplayer:** `GameFuseMultiplayer` is built into `gameFuseFull.min.js`. It covers matchmaking queues, private rooms with a 6-character code, messages both ways and reconnecting after a drop. Your game logic runs on GameFuse's servers. See [Multiplayer](#multiplayer) below and the [docs](https://docs.gamefuse.co/Multiplayer/overview/).
 - **Catch errors:** one line, `GameFuse.catchErrors()`, sends your game's errors to the Errors tab of your game on the GameFuse dashboard. See [Catch errors](#catch-errors).
 - **AI coding tools (MCP):** connect Claude Code, Cursor and others to your GameFuse games. See [AI coding tools (MCP)](#ai-coding-tools-mcp).
+- **Friends, chat, groups and game rounds** are now in `gameFuseFull.min.js` too. See [Friends, chat, groups and game rounds](#friends-chat-groups-and-game-rounds).
 - **Docs:** everything is at https://docs.gamefuse.co.
 
 ## Getting Started
@@ -16,11 +17,19 @@ With this setup, you can now connect via your game client. Check the most recent
 ### PixiJs, BabylonJs, etc
 If your game engine has an editable HTML file, you can paste the following in the <head> tag of the HTML document:
 ```
-<script src="https://cdn.jsdelivr.net/gh/GameFuseCo/game-fuse-js@main/gameFuseFull.min.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/GameFuseCo/game-fuse-js@db7bbc8ff8e47ed4619345f1d8ab57a04f760885/gameFuseFull.min.js"></script>
+```
+
+That one file is the whole SDK: sign in, user data, store, leaderboards, friends, chat, groups, game rounds, the error catcher and realtime multiplayer. It talks to GameFuse's v3 API. The link is pinned to one commit so your game does not change under you; to update, swap in the newest commit from this repo. You do not need the files in `V2/` or the separate files in `V3/` (they are the source the one file is built from).
+
+In Node 22 or later, or with a bundler, copy `gameFuseFull.js` into your project:
+
+```
+const { GameFuse, GameFuseUser } = require('./gameFuseFull.js');
 ```
 
 ### Playcanvas
-Playcanvas has a different method, in your scene, go to the settings wheel on the top bar, then click on "external scripts" on the left panel that is opened, then paste the following in a new enty: "https://cdn.jsdelivr.net/gh/GameFuseCo/game-fuse-js@main/gameFuseFull.min.js". This effectivly does the same thing as the prior method on build. If you would like to see an example in action, check out https://playcanvas.com/editor/scene/1799045
+Playcanvas has a different method, in your scene, go to the settings wheel on the top bar, then click on "external scripts" on the left panel that is opened, then paste the following in a new enty: "https://cdn.jsdelivr.net/gh/GameFuseCo/game-fuse-js@db7bbc8ff8e47ed4619345f1d8ab57a04f760885/gameFuseFull.min.js". This effectivly does the same thing as the prior method on build. If you would like to see an example in action, check out https://playcanvas.com/editor/scene/1799045
 
 
 ## Connecting to Game Fuse
@@ -222,9 +231,9 @@ All values and keys must be strings. If you want to use other data structures li
 ```
 Start(){
     let self = this;
-    console.log(GameFuseUser.CurrentUser.attributes.length);  // Prints 0
-    console.log(GameFuseUser.CurrentUser.GetAttributeValue("CURRENT_LEVEL") == null); // Prints true
-    GameFuseUser.CurrentUser.SetAttribute("CURRENT_LEVEL", "5", function(message,hasError){self.SetAttributeCallback(message,hasError)});
+    console.log(GameFuseUser.CurrentUser.getAttributesKeys().length);  // Prints 0
+    console.log(GameFuseUser.CurrentUser.getAttributeValue("CURRENT_LEVEL") == ""); // Prints true
+    GameFuseUser.CurrentUser.setAttribute("CURRENT_LEVEL", "5", function(message,hasError){self.SetAttributeCallback(message,hasError)});
 }
 
 SetAttributeCallback(message, hasError) {
@@ -234,7 +243,7 @@ SetAttributeCallback(message, hasError) {
   }
   else
   {
-      console.log(GameFuseUser.CurrentUser.GetAttributeValue("CURRENT_LEVEL")); // Prints "5"
+      console.log(GameFuseUser.CurrentUser.getAttributeValue("CURRENT_LEVEL")); // Prints "5"
   }
 }
 ```
@@ -377,6 +386,34 @@ LeaderboardEntryCleared(message, hasError)
 ```
 
 
+## Friends, chat, groups and game rounds
+
+All of these need a signed-in player. Every call takes a last `callback(message, hasError)` and also returns a promise you can `await`.
+
+```
+// friends
+GameFuseFriendRequest.send("kim", callback);                    // by username
+GameFuseUser.CurrentUser.getIncomingFriendRequests()[0].accept(callback);   // or .decline(callback)
+GameFuseUser.CurrentUser.getFriends();                          // GameFuseUser objects
+
+// chat
+GameFuseChat.sendMessage("kim", "rematch?", callback);          // a username, a list of usernames, or a group
+GameFuseChat.downloadChats(callback);                           // load chats and new messages
+GameFuseUser.CurrentUser.getDirectChats()[0].sendMessage("ok", callback);
+
+// groups
+GameFuseGroup.create({ name: "Red Team", maxGroupSize: 4, canAutoJoin: false, isInviteOnly: true }, callback);
+const team = GameFuseUser.CurrentUser.getGroups()[0];
+team.invite("ava", callback);
+team.sendMessage("gg", callback);
+
+// game rounds
+GameFuseGameRound.create({ gameType: "Time Trial", score: 25, startTime: started, endTime: new Date() }, callback);
+GameFuseGameRound.downloadGameRounds(callback);
+```
+
+Full pages: [friends](https://docs.gamefuse.co/JS%20Playcanvas%2C%20PixiJS%2C%20BabylonJS/friends/), [chat](https://docs.gamefuse.co/JS%20Playcanvas%2C%20PixiJS%2C%20BabylonJS/chat/), [groups](https://docs.gamefuse.co/JS%20Playcanvas%2C%20PixiJS%2C%20BabylonJS/groups/), [game rounds](https://docs.gamefuse.co/JS%20Playcanvas%2C%20PixiJS%2C%20BabylonJS/game%20rounds/).
+
 ## Multiplayer
 
 GameFuse runs realtime multiplayer rooms for your game: matchmaking queues, private rooms with a 6-character code, and reconnecting after a dropped connection. Your game's own server-side logic (the "room code") runs on GameFuse's servers; this SDK is the client side.
@@ -385,7 +422,7 @@ The multiplayer client is `V3/gameFuseMultiplayer.js`. It is also included in `g
 
 ```
 <!-- already included in gameFuseFull.min.js; on its own: -->
-<script src="https://cdn.jsdelivr.net/gh/GameFuseCo/game-fuse-js@main/V3/gameFuseMultiplayer.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/GameFuseCo/game-fuse-js@db7bbc8ff8e47ed4619345f1d8ab57a04f760885/V3/gameFuseMultiplayer.js"></script>
 ```
 
 In Node 22 or later (or with a bundler):
@@ -520,6 +557,14 @@ claude mcp add --transport http gamefuse https://gamefuse.co/mcp --header "Autho
 
 ## Running the tests
 
+`npm test` runs everything below.
+
+The SDK test (`test/sdk.test.mjs`) runs the built `gameFuseFull.min.js` against a real, local `game-fuse-rails` server: sign up, sign in, user data, store, leaderboards, friends, chat, groups and game rounds. It needs a system-admin service key on that server and is skipped without one:
+
+```
+GAMEFUSE_TEST_API_URL=http://localhost:3000/api/v3 GAMEFUSE_TEST_KEY_NAME=... GAMEFUSE_TEST_KEY_TOKEN=... npm test
+```
+
 The multiplayer tests use Node's built-in test runner (Node 22 or later) and the GameFuse multiplayer test stack from the `game-fuse-rails` repo (a fake GameFuse API plus the real multiplayer host). With `game-fuse-rails` checked out next to this repo and its `multiplayer/node_modules` installed:
 
 ```
@@ -530,7 +575,7 @@ If `game-fuse-rails/multiplayer` is somewhere else, point the tests at it: `GAME
 
 The error catcher's tests (`test/errors.test.mjs`) need nothing else: they use a small fake errors endpoint on localhost. Run only them with `node --test test/errors.test.mjs`.
 
-After changing `V3/gameFuseErrors.js` or `V3/gameFuseMultiplayer.js`, rebuild the one-file builds with `npm install && npm run build` (the tests check that `gameFuseFull.js` is up to date).
+After changing any file in `V3/`, rebuild the one-file builds with `npm install && npm run build` (the tests check that `gameFuseFull.js` is up to date).
 
 The older browser test pages for the rest of the SDK are in `V3/test_scripts`.
 
@@ -542,9 +587,11 @@ Check each model below for a list of methods and attributes.
 ```
 ###GameFuseUser.js
 your current signed in user can be retrieved with:
-gameFuseUser user = GameFuse.CurrentUser;
+const user = GameFuseUser.CurrentUser;
 
-isSignedIn();
+IsSignedIn();
+getID();
+getAuthenticationToken();
 getNumberOfLogins();
 getLastLogin();
 getUsername();
@@ -559,6 +606,9 @@ getAttributes();
 getAttributesKeys();
 getAttributeValue(string key);
 setAttribute(string key, string value, Action < string, bool > callback = null);
+setAttributes(object keysAndValues, Action < string, bool > callback = null);
+setAttributeLocal(string key, string value);   // change it here only...
+syncLocalAttributes(Action < string, bool > callback = null);   // ...then send every local change at once
 removeAttribute(string key, Action < string, bool > callback = null);
 getPurchasedStoreItems();
 purchaseStoreItem(GameFuseStoreItem storeItem, Action < string, bool > callback = null);
@@ -568,6 +618,15 @@ removeStoreItem(GameFuseStoreItem storeItem, bool reimburseUser, Action < string
 addLeaderboardEntry(string leaderboardName, int score, Dictionary extraAttributes = null, Action < string, bool > callback = null);
 addLeaderboardEntry(string leaderboardName, int score, Action < string, bool > callback = null);
 getLeaderboard(int limit, bool onePerUser, Action < string, bool > callback = null); //Get all leaderboard entries for current signed in user
+clearLeaderboardEntries(string leaderboardName, Action < string, bool > callback = null);
+refreshUserData(Action < string, bool > callback = null);   // load this player's data again
+deleteUser(Action < string, bool > callback = null);        // delete the signed-in player's account
+getFriends(); getIncomingFriendRequests(); getOutgoingFriendRequests();
+getDirectChats(); getGroupChats();
+getGroups(); getGroupInvites(); getGroupJoinRequests(); getDownloadedAvailableGroups();
+getGameRounds();
+// on another player's GameFuseUser object:
+sendFriendRequest(callback); unfriend(callback); sendMessage(string message, callback); inviteToGroup(GameFuseGroup group, callback);
 
 
 ###GameFuse.js
@@ -595,6 +654,39 @@ getUsername();
 getScore();
 getLeaderboardName();
 getExtraAttributes();
+
+###GameFuseFriendRequest.js
+GameFuseFriendRequest.send(string username, callback);
+getOtherUser(); getRequestedAt(); getID();
+accept(callback); decline(callback);   // one you received
+cancel(callback);                       // one you sent
+
+###GameFuseChat.js / GameFuseMessage.js
+GameFuseChat.sendMessage(recipients, string message, callback);  // a username, a list of usernames, GameFuseUser objects or a GameFuseGroup
+GameFuseChat.downloadChats(callback);
+GameFuseChat.getOlderChats(int page = 2, callback);
+chat.getParticipants(); chat.getMessages(); chat.sendMessage(string message, callback); chat.getOlderMessages(int page = 2, callback);
+message.getText(); message.getUser(); message.getCreatedAt(); message.getIsFromMe(); message.getIsRead(); message.getReadBy(); message.markAsRead(callback);
+
+###GameFuseGroup.js
+GameFuseGroup.create({ name, maxGroupSize, canAutoJoin, isInviteOnly, groupType }, callback);
+GameFuseGroup.downloadAvailableGroups(callback);
+getID(); getName(); getGroupType(); getCanAutoJoin(); getIsInviteOnly(); getMaxGroupSize(); getMemberCount();
+getMembers(); getAdmins(); getInvites(); getJoinRequests();
+downloadFullData(callback); join(callback); requestToJoin(callback); leave(callback);
+invite(userOrUsername, callback); sendMessage(string message, callback);
+update({ name, maxGroupSize, canAutoJoin, isInviteOnly }, callback); destroy(callback);           // admins
+makeMemberAdmin(GameFuseUser user, callback); removeMember(GameFuseUser user, callback);             // admins
+getAttributes(callback); getLoadedAttributes(); createAttribute({ key, value, others_can_edit }, callback); modifyAttribute(key, value, callback);
+// GameFuseGroupInvite: getGroup(); getUser(); getInviter(); accept(callback); decline(callback); cancel(callback);
+// GameFuseGroupJoinRequest: getGroup(); getUser(); accept(callback); decline(callback); cancel(callback);
+
+###GameFuseGameRound.js
+GameFuseGameRound.create({ gameType, score, place, startTime, endTime, metadata, multiplayer, multiplayerGameRoundID }, callback);
+GameFuseGameRound.downloadGameRounds(callback, { gameType, page });
+getID(); getGameType(); getStartTime(); getEndTime(); getDuration(); getScore(); getPlace(); getMetadata();
+isMultiplayer(); getMultiplayerGameRoundID(); getRankings(); getNumberOfPlayers();
+update({ score, place, startTime, endTime, metadata }, callback); destroy(callback);
 
 ###GameFuseMultiplayer.js
 new GameFuseMultiplayer({ gameId, gameToken, apiUrl, autoReconnect });  // all optional after GameFuse.setUpGame
