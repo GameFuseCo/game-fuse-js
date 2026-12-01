@@ -620,7 +620,7 @@ addLeaderboardEntry(string leaderboardName, int score, Action < string, bool > c
 getLeaderboard(int limit, bool onePerUser, Action < string, bool > callback = null); //Get all leaderboard entries for current signed in user
 clearLeaderboardEntries(string leaderboardName, Action < string, bool > callback = null);
 refreshUserData(Action < string, bool > callback = null);   // load this player's data again
-deleteUser(Action < string, bool > callback = null);        // delete the signed-in player's account
+deleteUser(Action < string, bool > callback = null);        // delete the signed-in player's account (the GameFuse server does not allow this yet)
 getFriends(); getIncomingFriendRequests(); getOutgoingFriendRequests();
 getDirectChats(); getGroupChats();
 getGroups(); getGroupInvites(); getGroupJoinRequests(); getDownloadedAvailableGroups();
