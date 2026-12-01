@@ -80,6 +80,7 @@ class GameFuseGroup {
                 GameFuse.Log("GameFuseGroup download available groups success");
 
                 // add all the groups to the available groups array
+                currentUser.downloadedAvailableGroups = []; // a fresh list each time, not the old one with these added again
                 response.data.groups.forEach((groupData) => {
                     currentUser.downloadedAvailableGroups.push(GameFuseJsonHelper.convertJsonToGroup(groupData));
                 });

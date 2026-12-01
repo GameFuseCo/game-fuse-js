@@ -258,6 +258,8 @@ test('groups: an open group can be joined straight away', { skip }, async () => 
   await ok((cb) => ava.GameFuseGroup.create({ name: `Open ${unique()}`, maxGroupSize: 10, canAutoJoin: true, isInviteOnly: false }, cb), 'create');
   await ok((cb) => kim.GameFuseGroup.downloadAvailableGroups(cb), 'downloadAvailableGroups');
   const open = kim.me().getDownloadedAvailableGroups().find((group) => group.getID() === ava.me().getGroups()[0].getID());
+  await ok((cb) => kim.GameFuseGroup.downloadAvailableGroups(cb), 'downloadAvailableGroups again');
+  assert.equal(kim.me().getDownloadedAvailableGroups().filter((group) => group.getID() === open.getID()).length, 1, 'listed once');
   await ok((cb) => open.join(cb), 'join');
   assert.equal(kim.me().getGroups().length, 1);
 });
