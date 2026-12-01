@@ -102,7 +102,11 @@ test('sign up, sign in, credits, score and custom data', { skip }, async () => {
   await ok((cb) => again.GameFuse.setUpGame(game.id, game.token, cb), 'setUpGame');
   const wrong = await called((cb) => again.GameFuse.signIn(p.email, 'not-it', cb));
   assert.equal(wrong.hasError, true);
+  assert.equal(wrong.message, 'Incorrect Password');
+  const nobody = await called((cb) => again.GameFuse.signIn('nobody@example.com', 'password1', cb));
+  assert.equal(nobody.message, 'User Not Found!');
   await ok((cb) => again.GameFuse.signIn(p.email, 'password1', cb), 'signIn');
+  assert.ok(Math.abs(again.GameFuseUser.CurrentUser.getLastLogin().getTime() - Date.now()) < 2 * 86_400_000, String(again.GameFuseUser.CurrentUser.getLastLogin()));
   const me = again.GameFuseUser.CurrentUser;
   assert.equal(me.getCredits(), 20);
   assert.equal(me.getScore(), 9);
@@ -115,12 +119,18 @@ test('signing up twice with one email reports an error', { skip }, async () => {
   const p = await newPlayer();
   const result = await called((cb) => p.GameFuse.signUp(p.email, 'password1', 'password1', p.username, cb));
   assert.equal(result.hasError, true);
+  assert.match(result.message, /^User could not sign up: /);
+  const short = await called((cb) => p.GameFuse.signUp(`${unique()}@example.com`, 'abc', 'abc', unique(), cb));
+  assert.equal(short.hasError, true);
 });
 
 test('store: buy and remove an item', { skip }, async () => {
   const p = await newPlayer();
   await ok((cb) => p.me().addCredits(10, cb), 'addCredits');
   const paddle = p.GameFuse.getStoreItems().find((item) => item.getName() === 'Gold paddle');
+  const tooDear = await called((cb) => p.me().purchaseStoreItem(p.GameFuse.getStoreItems().find((item) => item.getName() === 'Red ball'), cb));
+  assert.equal(tooDear.hasError, true);
+  assert.match(tooDear.message, /Not Enough Credits/i);
   await ok((cb) => p.me().purchaseStoreItem(paddle, cb), 'purchaseStoreItem');
   assert.equal(p.me().getCredits(), 5);
   same(p.me().getPurchasedStoreItems().map((item) => item.getName()), ['Gold paddle']);

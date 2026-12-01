@@ -238,7 +238,7 @@ class GameFuseJsonHelper {
             userObj.numberOfLogins = apiData.number_of_logins;
         }
         if (apiData.last_login) {
-            userObj.lastLogin = apiData.last_login;
+            userObj.lastLogin = new Date(apiData.last_login);
         }
         if (apiData.authentication_token) {
             userObj.authenticationToken = apiData.authentication_token;

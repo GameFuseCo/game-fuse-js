@@ -241,7 +241,8 @@ class GameFuse {
         } else {
             this.Log(`GameFuse Sign In Failure: ${email}`);
             
-            responseMsg = tempOauthTransferToken ? 'Game setup, but OAuth authentication failed' : 'ERROR: user has not been signed in successfully';
+            // the server says why: "User Not Found!", "Incorrect Password", ...
+            responseMsg = tempOauthTransferToken ? 'Game setup, but OAuth authentication failed' : GameFuseUtilities.errorText(response);
         }
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, responseMsg, callback, !!responseOk);
     }
@@ -296,7 +297,8 @@ class GameFuse {
                 await GameFuseUtilities.HandleCallback(response, "User has been signed up successfully", callback, true);
             } else {
                 this.Log("GameFuse Sign Up Failure: " + email);
-                let reason = typeof response.data === "string" ? response.data : JSON.stringify(response.data);
+                let reason = GameFuseUtilities.errorText(response);
+                try { const list = JSON.parse(reason); if (Array.isArray(list)) reason = list.join(", "); } catch { /* plain text */ }
                 if (reason.includes("has already been taken")) reason = "Username or email already taken";
                 await GameFuseUtilities.HandleCallback(response, "User could not sign up: " + reason, callback, false);
             }
@@ -417,9 +419,9 @@ class GameFuseUtilities {
                     callback(responseMessage, true)
             }
             else if (response.status >= 400) {
-                console.error(`Request (${response.url}) had error: ` + response.data);
+                GameFuse.Log(`Request (${response.url}) had error: ` + response.data);
                 if (callback != null)
-                    callback("An unknown error occurred: " + response.data, true);
+                    callback(GameFuseUtilities.errorText(response), true);
             } else if (response.status === 299) {
                 var errorString = response.data
                 if (errorString.includes("has already been taken"))
@@ -437,6 +439,18 @@ class GameFuseUtilities {
             if (callback != null)
                 callback("An unknown error occurred: " + error, true);
         }
+    }
+
+    // The server's own words for a failed request ("Incorrect Password", "Not Enough Credits", ...).
+    static errorText(response) {
+        const data = response?.data;
+        if (typeof data === "string" && data.trim() !== "" && !data.trim().startsWith("<")) return data.trim();
+        if (data && typeof data === "object") {
+            if (typeof data.error === "string") return data.error;
+            if (Array.isArray(data) && data.length) return data.join(", ");
+            if (Array.isArray(data.errors) && data.errors.length) return data.errors.join(", ");
+        }
+        return "An unknown error occurred: " + (response?.status ?? "no answer");
     }
 
     static RequestIsSuccessful(response) {
@@ -713,7 +727,7 @@ class GameFuseJsonHelper {
             userObj.numberOfLogins = apiData.number_of_logins;
         }
         if (apiData.last_login) {
-            userObj.lastLogin = apiData.last_login;
+            userObj.lastLogin = new Date(apiData.last_login);
         }
         if (apiData.authentication_token) {
             userObj.authenticationToken = apiData.authentication_token;

@@ -238,7 +238,8 @@ class GameFuse {
         } else {
             this.Log(`GameFuse Sign In Failure: ${email}`);
             
-            responseMsg = tempOauthTransferToken ? 'Game setup, but OAuth authentication failed' : 'ERROR: user has not been signed in successfully';
+            // the server says why: "User Not Found!", "Incorrect Password", ...
+            responseMsg = tempOauthTransferToken ? 'Game setup, but OAuth authentication failed' : GameFuseUtilities.errorText(response);
         }
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, responseMsg, callback, !!responseOk);
     }
@@ -293,7 +294,8 @@ class GameFuse {
                 await GameFuseUtilities.HandleCallback(response, "User has been signed up successfully", callback, true);
             } else {
                 this.Log("GameFuse Sign Up Failure: " + email);
-                let reason = typeof response.data === "string" ? response.data : JSON.stringify(response.data);
+                let reason = GameFuseUtilities.errorText(response);
+                try { const list = JSON.parse(reason); if (Array.isArray(list)) reason = list.join(", "); } catch { /* plain text */ }
                 if (reason.includes("has already been taken")) reason = "Username or email already taken";
                 await GameFuseUtilities.HandleCallback(response, "User could not sign up: " + reason, callback, false);
             }

@@ -18,9 +18,9 @@ class GameFuseUtilities {
                     callback(responseMessage, true)
             }
             else if (response.status >= 400) {
-                console.error(`Request (${response.url}) had error: ` + response.data);
+                GameFuse.Log(`Request (${response.url}) had error: ` + response.data);
                 if (callback != null)
-                    callback("An unknown error occurred: " + response.data, true);
+                    callback(GameFuseUtilities.errorText(response), true);
             } else if (response.status === 299) {
                 var errorString = response.data
                 if (errorString.includes("has already been taken"))
@@ -38,6 +38,18 @@ class GameFuseUtilities {
             if (callback != null)
                 callback("An unknown error occurred: " + error, true);
         }
+    }
+
+    // The server's own words for a failed request ("Incorrect Password", "Not Enough Credits", ...).
+    static errorText(response) {
+        const data = response?.data;
+        if (typeof data === "string" && data.trim() !== "" && !data.trim().startsWith("<")) return data.trim();
+        if (data && typeof data === "object") {
+            if (typeof data.error === "string") return data.error;
+            if (Array.isArray(data) && data.length) return data.join(", ");
+            if (Array.isArray(data.errors) && data.errors.length) return data.errors.join(", ");
+        }
+        return "An unknown error occurred: " + (response?.status ?? "no answer");
     }
 
     static RequestIsSuccessful(response) {
