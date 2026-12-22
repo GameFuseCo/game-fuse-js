@@ -106,6 +106,9 @@ class GameFuse {
             this.description = response.data.description;
             this.token = response.data.token;
             this.game_variables = response.data.game_variables
+            // Game files: where this game's files download from, and the key each download sends (gameFuseFiles.js).
+            this.filesUrl = response.data.files_url;
+            this.filesKey = response.data.files_key;
             this.downloadStoreItemsPrivate(callback);
         } else {
             this.Log(`GameFuse Setting Up Game Received Request Failure: ${gameId}: ${token}`);

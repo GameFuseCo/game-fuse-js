@@ -29,6 +29,7 @@ export const PARTS = [
   { source: 'V3/gameFuseGroupInvite.js' },
   { source: 'V3/gameFuseGroupJoinRequest.js' },
   { source: 'V3/gameFuseGameRound.js' },
+  { source: 'V3/gameFuseFiles.js' },
   {
     source: 'V3/gameFuseErrors.js',
     start: '/* ---- GameFuse Errors (V3/gameFuseErrors.js, added by `npm run build`) ---- */',
@@ -44,7 +45,7 @@ export const PARTS = [
 // For Node and bundlers: require('./gameFuseFull.js') gives every class. In a <script> tag they are globals.
 const NAMES = ['GameFuse', 'GameFuseUser', 'GameFuseStoreItem', 'GameFuseLeaderboardEntry', 'GameFuseUtilities', 'GameFuseException',
   'GameFuseJsonHelper', 'GameFuseFriendRequest', 'GameFuseChat', 'GameFuseMessage', 'GameFuseGroup', 'GameFuseGroupInvite',
-  'GameFuseGroupJoinRequest', 'GameFuseGameRound', 'GameFuseErrors', 'GameFuseMultiplayer', 'GameFuseRoom', 'GameFuseMsgpack'];
+  'GameFuseGroupJoinRequest', 'GameFuseGameRound', 'GameFuseFiles', 'GameFuseFile', 'GameFuseErrors', 'GameFuseMultiplayer', 'GameFuseRoom', 'GameFuseMsgpack'];
 const FOOTER = `if (typeof module !== "undefined" && module.exports) { module.exports = { ${NAMES.join(', ')} }; }`;
 
 const HEADER = '// GameFuse JavaScript SDK, one-file build. Made by `npm run build` from the files in V3/. Do not edit by hand.';

@@ -4,6 +4,7 @@ Use Game Fuse Javascript in your JS Game project to easily add authenticaion, us
 ## What's new
 
 - **Realtime multiplayer:** `GameFuseMultiplayer` is built into `gameFuseFull.min.js`. It covers matchmaking queues, private rooms with a 6-character code, messages both ways and reconnecting after a drop. Your game logic runs on GameFuse's servers. See [Multiplayer](#multiplayer) below and the [docs](https://docs.gamefuse.co/Multiplayer/overview/).
+- **Game files:** `GameFuse.downloadFile('maps/forest.webp')` downloads a file you uploaded on the Files tab of your game, in memory or kept on the device with `{ store: true }`. See [Game files](#game-files).
 - **Catch errors:** one line, `GameFuse.catchErrors()`, sends your game's errors to the Errors tab of your game on the GameFuse dashboard. See [Catch errors](#catch-errors).
 - **AI coding tools (MCP):** connect Claude Code, Cursor and others to your GameFuse games. See [AI coding tools (MCP)](#ai-coding-tools-mcp).
 - **Friends, chat, groups and game rounds** are now in `gameFuseFull.min.js` too. See [Friends, chat, groups and game rounds](#friends-chat-groups-and-game-rounds).
@@ -545,6 +546,58 @@ It is in `gameFuseFull.js` / `gameFuseFull.min.js`. With the separate files, add
 
 Docs: https://docs.gamefuse.co/Errors/overview/ (all docs: https://docs.gamefuse.co/).
 
+## Game files
+
+Game files are big files your game downloads while it runs (map backgrounds, music, models, level data), kept outside the build. You upload them in the **Files** tab of your game on the GameFuse dashboard or with `gamefuse files upload`; a game can only download them. They are not public: each download sends your game's **file key**. `GameFuse.setUpGame` fetches that key, so your code never holds it.
+
+After `GameFuse.setUpGame`, download a file by the path shown on the Files tab:
+
+```
+// In memory only: nothing is kept on the device
+const file = await GameFuse.downloadFile('maps/forest.webp');
+
+// Also kept on this device (the browser's Cache Storage)
+const file = await GameFuse.downloadFile('maps/forest.webp', { store: true });
+
+picture.src = file.toObjectURL();   // for <img>, <audio>, <video> or a loader
+const level = (await GameFuse.downloadFile('levels/level-12.json')).toJson();
+```
+
+With `{ store: true }` the next call asks GameFuse whether the file changed. If it did not, nothing is downloaded and the copy on the device is used. The copy is also used when there is no connection, when GameFuse is busy, or when a download limit is reached. Replace a file on the Files tab and players get the new one on their next call.
+
+What you get back (`GameFuseFile`):
+
+| | |
+| --- | --- |
+| `bytes` | the file as an `ArrayBuffer` |
+| `path`, `type`, `size` | its path, content type and size in bytes |
+| `fromDevice` | `true` when the copy on this device was used and nothing was downloaded |
+| `onDevice` | `true` when a copy is kept on this device |
+| `toBlob()`, `toText()`, `toJson()`, `toObjectURL()` | the file in the form you need |
+
+The other calls:
+
+```
+await GameFuse.downloadFile(path, { store: true, refresh: true }); // download again even if the device has a copy
+await GameFuse.isFileOnDevice(path);       // true or false
+await GameFuse.deleteFileFromDevice(path); // remove one copy from this device (the file stays on GameFuse)
+await GameFuse.clearFilesOnDevice();       // remove every copy of this game's files from this device
+await GameFuse.getFileUrl(path);           // the full address with the key in it, for a tag or loader that must fetch it itself
+```
+
+Each call returns a promise that fails with a plain message (`There is no game file at maps/nope.webp...`). Like the rest of the library, each also takes a callback as its last argument, `function (message, hasError, result) {}`; with a callback the promise never fails.
+
+```
+GameFuse.downloadFile('maps/forest.webp', { store: true }, function (message, hasError, file) {
+    if (hasError) { console.log(message); return; }
+    picture.src = file.toObjectURL();
+});
+```
+
+To keep files somewhere other than Cache Storage (on disk in Electron or Node, for example), give your own storage: `GameFuseFiles.setStorage({ get(key), put(key, { bytes, etag, type }), delete(key), clear(prefix) })`.
+
+A game on GameFuse Hosting or in Web Creator can also load a file with no call and no key from the short address: `picture.src = '/_gamefuse/files/maps/forest.webp'`. Docs: https://docs.gamefuse.co/Game%20Files/loading%20files%20in%20your%20game/
+
 ## AI coding tools (MCP)
 
 GameFuse has an MCP server, so AI coding tools (Claude Code, Cursor, Windsurf, VS Code and others) can read the GameFuse docs, change game settings, and upload and run multiplayer room code for you. See https://docs.gamefuse.co/Multiplayer/mcp%20server/ and https://docs.gamefuse.co/Multiplayer/for%20ai%20coding%20agents/.
@@ -573,6 +626,8 @@ npm test
 
 If `game-fuse-rails/multiplayer` is somewhere else, point the tests at it: `GAMEFUSE_MULTIPLAYER_DIR=/path/to/game-fuse-rails/multiplayer npm test`. The tests start the stack on ports 3191 (API) and 2691 (multiplayer host) and stop it when they finish.
 
+The game files tests (`test/files.test.mjs`) need nothing else either: they use a small stand-in GameFuse server on localhost. Run only them with `node --test test/files.test.mjs`.
+
 The error catcher's tests (`test/errors.test.mjs`) need nothing else: they use a small fake errors endpoint on localhost. Run only them with `node --test test/errors.test.mjs`.
 
 After changing any file in `V3/`, rebuild the one-file builds with `npm install && npm run build` (the tests check that `gameFuseFull.js` is up to date).
@@ -585,6 +640,17 @@ The older browser test pages for the rest of the SDK are in `V3/test_scripts`.
 Check each model below for a list of methods and attributes.
 
 ```
+###GameFuse.js (game files)
+GameFuse.downloadFile(string path, object options = { store: false, refresh: false }, Action < string, bool, GameFuseFile > callback = null);
+GameFuse.getFileUrl(string path, Action < string, bool, string > callback = null);
+GameFuse.isFileOnDevice(string path, Action < string, bool, bool > callback = null);
+GameFuse.deleteFileFromDevice(string path, Action < string, bool, bool > callback = null);
+GameFuse.clearFilesOnDevice(Action < string, bool > callback = null);
+
+###GameFuseFile.js (what downloadFile gives)
+path; bytes; type; size; fromDevice; onDevice;
+toBlob(); toText(); toJson(); toObjectURL();
+
 ###GameFuseUser.js
 your current signed in user can be retrieved with:
 const user = GameFuseUser.CurrentUser;
