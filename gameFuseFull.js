@@ -5092,7 +5092,12 @@ class GameFuseRoom {
             if (this.listeners.message.length > 0) this.emit("message", type, data);
             else if (this.unheardMessages.length < GameFuseRoom.BUFFERED_MESSAGES_MAX) this.unheardMessages.push([type, data]);
         });
-        inner.onMessage("bye", (bye) => { this.closeDetail = bye.detail; });
+        inner.onMessage("bye", (bye) => {
+            this.closeDetail = bye.detail;
+            // The server says why just before it closes the socket. A proxy in front of it (on
+            // gamefuse.co) drops the close code, so this is the only place the reason arrives.
+            if (Object.values(GameFuseRoom.CLOSE_REASONS).includes(bye.reason)) this.closeReason = bye.reason;
+        });
         inner.onLeave((code) => this.socketClosed(inner, code));
         inner.onError(() => {}); // a socket error is always followed by a close, which is handled above
     }
@@ -5101,6 +5106,8 @@ class GameFuseRoom {
         if (this.closed || inner !== this.inner) return;
         if (code === GameFuseRoom.CLOSE_LEFT) return this.close("left");
         if (GameFuseRoom.CLOSE_REASONS[code]) return this.close(GameFuseRoom.CLOSE_REASONS[code]);
+        // The server said goodbye first, so this close is final even though its code got lost on the way.
+        if (this.closeReason) return this.close(this.closeReason);
         // Anything else is a connection that dropped.
         if (!this.session.autoReconnect || this.reconnectSeconds === 0) return this.close("lost");
         return this.reconnect();
