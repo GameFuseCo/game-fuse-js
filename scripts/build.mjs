@@ -5,7 +5,7 @@
 //   npm install && npm run build
 //
 // Every class is in the one file: sign in, user data, store, leaderboards, friends, chat, groups,
-// game rounds, the error catcher and the multiplayer client. Run this after every change in V3/.
+// game rounds, the error catcher, the multiplayer client and the P2P multiplayer client. Run this after every change in V3/.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -40,12 +40,18 @@ export const PARTS = [
     start: '/* ---- GameFuse Multiplayer (V3/gameFuseMultiplayer.js, added by `npm run build`) ---- */',
     end: '/* ---- end of GameFuse Multiplayer ---- */',
   },
+  {
+    source: 'V3/gameFuseP2PMultiplayer.js',
+    start: '/* ---- GameFuse P2P Multiplayer (V3/gameFuseP2PMultiplayer.js, added by `npm run build`) ---- */',
+    end: '/* ---- end of GameFuse P2P Multiplayer ---- */',
+  },
 ];
 
 // For Node and bundlers: require('./gameFuseFull.js') gives every class. In a <script> tag they are globals.
 const NAMES = ['GameFuse', 'GameFuseUser', 'GameFuseStoreItem', 'GameFuseLeaderboardEntry', 'GameFuseUtilities', 'GameFuseException',
   'GameFuseJsonHelper', 'GameFuseFriendRequest', 'GameFuseChat', 'GameFuseMessage', 'GameFuseGroup', 'GameFuseGroupInvite',
-  'GameFuseGroupJoinRequest', 'GameFuseGameRound', 'GameFuseFiles', 'GameFuseFile', 'GameFuseErrors', 'GameFuseMultiplayer', 'GameFuseRoom', 'GameFuseMsgpack'];
+  'GameFuseGroupJoinRequest', 'GameFuseGameRound', 'GameFuseFiles', 'GameFuseFile', 'GameFuseErrors', 'GameFuseMultiplayer', 'GameFuseRoom', 'GameFuseMsgpack',
+  'GameFuseP2PMultiplayer', 'GameFuseP2PSession'];
 const FOOTER = `if (typeof module !== "undefined" && module.exports) { module.exports = { ${NAMES.join(', ')} }; }`;
 
 const HEADER = '// GameFuse JavaScript SDK, one-file build. Made by `npm run build` from the files in V3/. Do not edit by hand.';
