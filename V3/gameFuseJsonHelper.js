@@ -10,6 +10,7 @@ class GameFuseJsonHelper {
     static convertJsonToUser(userData, overrideCache = false) {
         // if we don't want to override the cache, and this user object is already in the cache, then just return the cache object.
         if(!overrideCache && GameFuseUser.UserCache[userData.id]){
+            GameFuseUser.UserCache[userData.id].setSteamInternal(userData); // Steam name and avatar, when sent
             return GameFuseUser.UserCache[userData.id]
         }
 
@@ -24,6 +25,8 @@ class GameFuseJsonHelper {
             userData.id,
             userData.id !== GameFuseUser.CurrentUser?.getID() // will be 'true' if they are not equal (that is, isOtherUser => true)
         );
+
+        userObj.setSteamInternal(userData);
 
         GameFuseUser.UserCache[userData.id] = userObj;
 

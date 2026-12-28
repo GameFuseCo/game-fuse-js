@@ -219,24 +219,8 @@ class GameFuse {
         if (responseOk) {
             this.Log(`GameFuse Sign In Success: ${email}`);
 
-            GameFuse.resetGlobalVariables();
-            let currentUser = GameFuseUser.CurrentUser;
-            currentUser.setSignedInInternal();
-            currentUser.setScoreInternal(parseInt(response.data.score));
-            currentUser.setCreditsInternal(parseInt(response.data.credits));
-            currentUser.setUsernameInternal(response.data.username);
-            currentUser.setLastLoginInternal(response.data.last_login && new Date(response.data.last_login));
-            currentUser.setNumberOfLoginsInternal(parseInt(response.data.number_of_logins));
-            currentUser.setAuthenticationTokenInternal(response.data.authentication_token);
-            currentUser.setIDInternal(parseInt(response.data.id));
-            
-            currentUser.isNewUser = response.data.is_new_user;
-            
-            GameFuseJsonHelper.setFullUserData(response.data, currentUser);
+            GameFuse.setSignedInUserFromResponse(response.data);
 
-            // add the current user to the UserCache.
-            GameFuseUser.UserCache[GameFuseUser.CurrentUser.getID()] = GameFuseUser.CurrentUser;
-            
             responseMsg = tempOauthTransferToken ? 'Game setup AND OAuth user has been authenticated' : 'User has been signed in successfully';
         } else {
             this.Log(`GameFuse Sign In Failure: ${email}`);
@@ -245,6 +229,143 @@ class GameFuse {
             responseMsg = tempOauthTransferToken ? 'Game setup, but OAuth authentication failed' : GameFuseUtilities.errorText(response);
         }
         GameFuseUtilities.HandleCallback(typeof response !== 'undefined' ? response : undefined, responseMsg, callback, !!responseOk);
+    }
+
+    // Makes the answer of a sign-in (email and password, Google, or Steam) the signed-in player.
+    static setSignedInUserFromResponse(data) {
+        GameFuse.resetGlobalVariables();
+        let currentUser = GameFuseUser.CurrentUser;
+        currentUser.setSignedInInternal();
+        currentUser.setScoreInternal(parseInt(data.score));
+        currentUser.setCreditsInternal(parseInt(data.credits));
+        currentUser.setUsernameInternal(data.username);
+        currentUser.setLastLoginInternal(data.last_login && new Date(data.last_login));
+        currentUser.setNumberOfLoginsInternal(parseInt(data.number_of_logins));
+        currentUser.setAuthenticationTokenInternal(data.authentication_token);
+        currentUser.setIDInternal(parseInt(data.id));
+        currentUser.setSteamInternal(data);
+
+        currentUser.isNewUser = data.is_new_user;
+
+        GameFuseJsonHelper.setFullUserData(data, currentUser);
+
+        // add the current user to the UserCache.
+        GameFuseUser.UserCache[GameFuseUser.CurrentUser.getID()] = GameFuseUser.CurrentUser;
+    }
+
+    // Sign in with Steam. `ticket` is the session ticket from Steamworks
+    // GetAuthTicketForWebApi("gamefuse"): a hex string, or the raw bytes (Uint8Array, ArrayBuffer,
+    // Buffer or an array of numbers). GameFuse checks it with Steam and signs in the player with that
+    // Steam account, making the player the first time. `identity` is only needed when the game
+    // passed something other than "gamefuse" to GetAuthTicketForWebApi.
+    // Set the Steam App ID and Steam Web API key first: the Steam Integration tab of the game page.
+    //
+    // The promise resolves when the call is done, also when sign-in failed: read hasError in the
+    // callback, or GameFuse.getLastSteamError() (null after a call that worked).
+    static signInWithSteam(ticket, callback = undefined, identity = undefined) {
+        return this.Instance.signInWithSteamRoutine(ticket, callback, identity);
+    }
+
+    async signInWithSteamRoutine(ticket, callback = undefined, identity = undefined) {
+        this.Log("GameFuse Sign In With Steam");
+        GameFuse.lastSteamError = null;
+        let response;
+        try {
+            // (the id is "" before setUpGame has answered)
+            if (!GameFuse.getGameId()) {
+                throw new Error("Please set up your game with GameFuse.SetUpGame before signing in users");
+            }
+            const body = { game_id: GameFuse.getGameId(), game_token: GameFuse.getGameToken(), ticket: GameFuse.steamTicketToHex(ticket) };
+            if (identity) body.identity = identity;
+
+            response = await GameFuse.steamRequest(`${GameFuse.getBaseURL()}/users/steam`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "Accept": "application/json" },
+                body: JSON.stringify(body)
+            });
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                this.Log("GameFuse Sign In With Steam Success");
+                GameFuse.setSignedInUserFromResponse(response.data);
+            } else {
+                this.Log("GameFuse Sign In With Steam Failure");
+                GameFuse.setLastSteamError(response);
+            }
+            return GameFuseUtilities.HandleCallback(response, responseOk ? "User has been signed in with Steam successfully" : GameFuseUtilities.errorText(response), callback, !!responseOk);
+        } catch (error) {
+            GameFuse.setLastSteamError(response, error);
+            return GameFuseUtilities.HandleCallback(response, GameFuse.lastSteamError.message, callback, false);
+        }
+    }
+
+    // How long a Steam call (sign in, link, friends) waits for GameFuse before it gives up, in ms.
+    static steamRequestTimeoutMs = 15000;
+    // The last failed Steam call: { message, code, status, retryAfter }, or null when the last one worked.
+    static lastSteamError = null;
+
+    // Why the last Steam call (signInWithSteam, linkSteam, downloadSteamFriends) failed, or null:
+    //   message     the server's words
+    //   code        a name that does not change: "steam_not_set_up", "steam_ticket_refused",
+    //               "steam_ticket_reused", "steam_key_refused", "steam_bad_ticket_format",
+    //               "steam_bad_identity", "steam_busy", "steam_unavailable", "steam_already_linked",
+    //               "player_already_linked", "game_not_found", "game_disabled"; "timeout" when
+    //               GameFuse did not answer in time; undefined for anything else
+    //   status      the HTTP status, when there was an answer
+    //   retryAfter  seconds to wait before trying again (503 and 429), when the server said
+    static getLastSteamError() {
+        return GameFuse.lastSteamError;
+    }
+
+    static setLastSteamError(response, error = undefined) {
+        const data = response?.data;
+        const timedOut = error?.name === "AbortError" || error?.name === "TimeoutError";
+        const retry = parseInt(response?.headers?.get?.("Retry-After"));
+        GameFuse.lastSteamError = {
+            message: timedOut ? "GameFuse did not answer in time. Please try again." : (error ? (error?.message ?? String(error)) : GameFuseUtilities.errorText(response)),
+            code: timedOut ? "timeout" : (data && typeof data === "object" && typeof data.code === "string" ? data.code : undefined),
+            status: response?.status,
+            retryAfter: Number.isFinite(retry) ? retry : undefined
+        };
+    }
+
+    // processRequest with a time limit, and with a JSON error answer ({ error, code }) parsed.
+    static async steamRequest(url, options) {
+        const controller = typeof AbortController === "function" ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), GameFuse.steamRequestTimeoutMs) : null;
+        try {
+            const response = await GameFuseUtilities.processRequest(url, controller ? { ...options, signal: controller.signal } : options);
+            if (typeof response.data === "string") {
+                try { response.data = JSON.parse(response.data); } catch { /* plain text */ }
+            }
+            return response;
+        } finally {
+            if (timer != null) clearTimeout(timer);
+        }
+    }
+
+    // The hex string GameFuse and Steam's Web API take, from a Steam session ticket's bytes.
+    // `length` is the number of bytes that are the ticket (Steamworks gives a 2560-byte buffer and
+    // says how many are used). A string is taken as hex already. Always lower case.
+    static steamTicketToHex(ticket, length = undefined) {
+        if (typeof ticket === "string") {
+            const hex = ticket.trim();
+            if (hex === "" || hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) {
+                throw new Error("The Steam ticket must be a hex string or the ticket's bytes");
+            }
+            return hex.toLowerCase();
+        }
+        let bytes;
+        if (ticket instanceof ArrayBuffer || Object.prototype.toString.call(ticket) === "[object ArrayBuffer]") bytes = new Uint8Array(ticket);
+        else if (ticket && ArrayBuffer.isView(ticket)) bytes = new Uint8Array(ticket.buffer, ticket.byteOffset, ticket.byteLength);
+        else if (Array.isArray(ticket)) bytes = Uint8Array.from(ticket);
+        else if (ticket && typeof ticket.length === "number") bytes = Uint8Array.from(Array.prototype.slice.call(ticket));
+        else throw new Error("The Steam ticket must be a hex string or the ticket's bytes");
+
+        if (length != null) bytes = bytes.subarray(0, length);
+        if (bytes.length === 0) throw new Error("The Steam ticket is empty");
+        let hex = "";
+        for (const byte of bytes) hex += byte.toString(16).padStart(2, "0");
+        return hex; // lower case, like the Unity and Unreal libraries (GameFuse takes either)
     }
 
     static signUp(email, password, password_confirmation, username, callback = undefined) {

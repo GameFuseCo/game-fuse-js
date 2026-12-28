@@ -21,6 +21,15 @@ class GameFuseUser {
         this.purchasedStoreItems = [];
         this.leaderboardEntries = [];
         this.friends = [];
+        // Steam: set for a player who signed in with Steam (GameFuse.signInWithSteam).
+        this.steamId = undefined;
+        this.steamName = undefined;
+        this.steamAvatarUrl = undefined;
+        this.steamFriends = [];          // set by downloadSteamFriends
+        this.steamFriendsPrivate = false; // true when this player's Steam friends list is private
+        this.steamFriendsUnavailable = undefined; // "not_steam_player" or "steam_not_set_up" when the list is empty for that reason
+        this.steamFriendsAt = 0;          // when steamFriends was last downloaded (ms)
+        this.steamFriendsRequest = null;  // the download that is running now, if any
         this.outgoingFriendRequests = []; // only the ones that you've sent
         this.incomingFriendRequests = []; // only the ones that you need to respond to
 
@@ -96,6 +105,16 @@ class GameFuseUser {
         this.credits = credits;
     }
 
+    // Reads steam_id, steam_name and steam_avatar_url from a user object the API sent. A player
+    // with a Steam account has steam_name and steam_avatar_url; steam_id is only sent for the
+    // signed-in player and for Steam friends (downloadSteamFriends).
+    setSteamInternal(userData) {
+        if (userData == null || (userData.steam_id == null && userData.steam_name == null)) return;
+        if (userData.steam_id != null) this.steamId = String(userData.steam_id);
+        this.steamName = userData.steam_name || "";
+        this.steamAvatarUrl = userData.steam_avatar_url || "";
+    }
+
     setIDInternal(id) {
         this.id = id;
     }
@@ -135,6 +154,150 @@ class GameFuseUser {
 
     getFriends() {
         return this.friends;
+    }
+
+    // The player's 64-bit Steam ID as a string. Set for the signed-in player and for Steam friends;
+    // undefined for anyone else (other players only carry their Steam name and avatar).
+    getSteamID() {
+        return this.steamId;
+    }
+
+    // The name and avatar the player has on Steam: undefined for a player with no Steam account,
+    // and an empty string when Steam did not give them.
+    getSteamName() {
+        return this.steamName;
+    }
+
+    getSteamAvatarUrl() {
+        return this.steamAvatarUrl;
+    }
+
+    // True for a player who has a Steam account on them (signed in with Steam, or linked one).
+    getIsSteamUser() {
+        return this.steamId != null || this.steamName != null;
+    }
+
+    // Steam friends who also play this game (GameFuseUser objects). Call downloadSteamFriends first.
+    getSteamFriends() {
+        return this.steamFriends;
+    }
+
+    // True when the last downloadSteamFriends found this player's Steam friends list is private.
+    getSteamFriendsPrivate() {
+        return this.steamFriendsPrivate;
+    }
+
+    // Why the list is empty when it is not about privacy: "not_steam_player" (this player has no
+    // Steam account on them), "steam_not_set_up" (the game has no Steam settings), or undefined.
+    getSteamFriendsUnavailable() {
+        return this.steamFriendsUnavailable;
+    }
+
+    // How long a downloaded Steam friends list is used before the server is asked again, in ms.
+    static steamFriendsKeptForMs = 60000;
+
+    // Downloads the signed-in player's Steam friends who also play this game, into getSteamFriends().
+    // The list is kept for 60 seconds: a call inside that time answers from it without a request,
+    // unless `force` is true. Two calls at the same moment share one request.
+    // The promise resolves when the call is done, also when it failed: read hasError in the callback.
+    async downloadSteamFriends(callback = undefined, force = false) {
+        GameFuse.lastSteamError = null;
+        let response;
+        try {
+            if (this.getIsOtherUser()) {
+                throw new Error('Steam friends can only be downloaded for the signed-in player')
+            }
+            if (!this.getAuthenticationToken()) {
+                throw new Error('Sign in before downloading Steam friends')
+            }
+            if (!force && this.steamFriendsAt > 0 && Date.now() - this.steamFriendsAt < GameFuseUser.steamFriendsKeptForMs) {
+                return GameFuseUtilities.HandleCallback({ status: 200 }, 'Steam friends have been downloaded', callback, true)
+            }
+            GameFuse.Log("GameFuseUser Download Steam Friends");
+
+            if (this.steamFriendsRequest == null) {
+                this.steamFriendsRequest = GameFuse.steamRequest(`${GameFuse.getBaseURL()}/steam_friends`, {
+                    method: 'GET',
+                    headers: {
+                        'Accept': 'application/json',
+                        'authentication-token': this.getAuthenticationToken()
+                    }
+                }).finally(() => { this.steamFriendsRequest = null; });
+            }
+            response = await this.steamFriendsRequest;
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log("GameFuseUser Download Steam Friends Success");
+                this.steamFriends = (response.data.steam_friends || []).map(friendData => GameFuseJsonHelper.convertJsonToUser(friendData));
+                this.steamFriendsPrivate = !!response.data.steam_friends_private;
+                this.steamFriendsUnavailable = response.data.steam_friends_unavailable || undefined;
+                this.steamFriendsAt = Date.now();
+            } else {
+                GameFuse.setLastSteamError(response);
+            }
+
+            return GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? 'Steam friends have been downloaded' : GameFuseUtilities.errorText(response),
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            GameFuse.setLastSteamError(response, error);
+            return GameFuseUtilities.HandleCallback(response, GameFuse.lastSteamError.message, callback, false)
+        }
+    }
+
+    // Links a Steam account to the signed-in player (one who signed up by email or with Google), so
+    // the next GameFuse.signInWithSteam with that Steam account signs in this player and makes no
+    // new one. `ticket` and `identity` are as for GameFuse.signInWithSteam.
+    // Fails with code "steam_already_linked" when that Steam account already has another player in
+    // this game, and "player_already_linked" when this player is linked to another Steam account
+    // (GameFuse.getLastSteamError().code).
+    async linkSteam(ticket, callback = undefined, identity = undefined) {
+        GameFuse.lastSteamError = null;
+        let response;
+        try {
+            if (this.getIsOtherUser()) {
+                throw new Error('A Steam account can only be linked to the signed-in player')
+            }
+            if (!this.getAuthenticationToken()) {
+                throw new Error('Sign in before linking a Steam account')
+            }
+            GameFuse.Log("GameFuseUser Link Steam");
+            const body = { ticket: GameFuse.steamTicketToHex(ticket) };
+            if (identity) body.identity = identity;
+
+            response = await GameFuse.steamRequest(`${GameFuse.getBaseURL()}/users/steam/link`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'authentication-token': this.getAuthenticationToken()
+                },
+                body: JSON.stringify(body)
+            });
+
+            const responseOk = await GameFuseUtilities.requestIsOk(response);
+            if (responseOk) {
+                GameFuse.Log("GameFuseUser Link Steam Success");
+                this.setSteamInternal(response.data);
+                this.steamFriendsAt = 0; // the friends list of a player with no Steam account was empty
+            } else {
+                GameFuse.setLastSteamError(response);
+            }
+
+            return GameFuseUtilities.HandleCallback(
+                response,
+                responseOk ? 'The Steam account has been linked' : GameFuseUtilities.errorText(response),
+                callback,
+                !!responseOk
+            )
+        } catch (error) {
+            GameFuse.setLastSteamError(response, error);
+            return GameFuseUtilities.HandleCallback(response, GameFuse.lastSteamError.message, callback, false)
+        }
     }
 
     getIncomingFriendRequests() {

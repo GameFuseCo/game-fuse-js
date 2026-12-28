@@ -3,6 +3,7 @@ Use Game Fuse Javascript in your JS Game project to easily add authenticaion, us
 
 ## What's new
 
+- **Sign in with Steam:** `GameFuse.signInWithSteam(ticket, callback)` signs a player in with their Steam account, with no email or password. Players carry their Steam name and avatar, and `downloadSteamFriends` lists their Steam friends who play your game, and `linkSteam` links a Steam account to a player who already has an account. See [Sign in with Steam](#sign-in-with-steam).
 - **Realtime multiplayer:** `GameFuseMultiplayer` is built into `gameFuseFull.min.js`. It covers matchmaking queues, private rooms with a 6-character code, messages both ways and reconnecting after a drop. Your game logic runs on GameFuse's servers. See [Multiplayer](#multiplayer) below and the [docs](https://docs.gamefuse.co/Multiplayer/overview/).
 - **Game files:** `GameFuse.downloadFile('maps/forest.webp')` downloads a file you uploaded on the Files tab of your game, in memory or kept on the device with `{ store: true }`. See [Game files](#game-files).
 - **Catch errors:** one line, `GameFuse.catchErrors()`, sends your game's errors to the Errors tab of your game on the GameFuse dashboard. See [Catch errors](#catch-errors).
@@ -123,6 +124,120 @@ signedIn(message, hasError) {
   	}
 }
 ```
+
+## Sign in with Steam
+
+For a game on Steam (Electron, NW.js or any wrapper with a Steamworks library), players can sign in with their Steam account. There is no email or password, and the player is made the first time they sign in.
+
+A game that runs in a browser tab (a Web Creator game included) cannot get a Steam ticket: use guests or email sign-in there.
+
+### Set up
+
+1. In Steamworks make a **publisher Web API key**: Users & Permissions, Manage Groups, your group, Create WebAPI Key. The key from steamcommunity.com/dev/apikey does not work. A publisher key can do more than check tickets, so make a group that holds only this game, with general permissions only, and make the key for that group.
+2. On gamefuse.co open your game, then **Steam Integration**. Turn on **Enable Steam sign-in** and save your Steam App ID and the key. GameFuse checks the key with Steam when you save it.
+3. Test with your own App ID (in `steam_appid.txt`) and a Steam account that owns the game or is in your Steamworks group. Valve's test App ID 480 does not work, because nobody can make a publisher key for it.
+
+### Sign in
+
+Steam must be running and the player signed in to it. Ask Steam for a session ticket for the identity `"gamefuse"`, hand it to GameFuse, and cancel the ticket when GameFuse has answered:
+
+```js
+// with steamworks.js
+const client = require('steamworks.js').init(YOUR_STEAM_APP_ID);
+const ticket = await client.auth.getAuthTicketForWebApi('gamefuse');
+
+GameFuse.signInWithSteam(ticket.getBytes(), function (message, hasError) {
+    ticket.cancel(); // Steam asks for this once the ticket has been used
+    if (hasError) {
+        console.log("Error signing in with Steam: " + message);
+        console.log(GameFuse.getLastSteamError()); // { message, code, status, retryAfter }
+    } else {
+        const me = GameFuseUser.CurrentUser;
+        console.log("Steam ID: " + me.getSteamID());          // "76561198000000001"
+        console.log("Steam name: " + me.getSteamName());
+        console.log("Steam avatar: " + me.getSteamAvatarUrl());
+    }
+});
+```
+
+steamworks.js runs in Node. In Electron, get the ticket in the main process and send `ticket.getBytes()` to the page over IPC, or turn on `nodeIntegration` so the sample above runs in the page.
+
+- `signInWithSteam` takes the ticket as bytes (`Uint8Array`, `Buffer`, `ArrayBuffer` or an array of numbers) or as a hex string, in upper or lower case. GameFuse checks the ticket with Steam on its own servers, so your Steam Web API key never ships in the game.
+- Ask Steam for a new ticket for each sign-in and send it straight away. A ticket that is cancelled, expired, for another app or made with another identity is refused, and GameFuse refuses a ticket it has already had.
+- The promise `signInWithSteam` returns resolves when the call is done, **also when sign-in failed**. Read `hasError` in the callback: `await GameFuse.signInWithSteam(ticket, (message, hasError) => { if (hasError) throw new Error(message); })`.
+- The answer is the same as for `GameFuse.signIn`: the player's credits, score, custom data, bought store items and friends are filled in. After sign in everything else works as for any player: the store, leaderboards, friends, chat, groups and multiplayer (`mp.useToken()`).
+- A Steam sign-in does not replace the player's token, so the same Steam account on a second PC or a Steam Deck does not sign the first one out.
+- The username is the Steam name in lower case with only letters, digits, space, dot, dash and underscore kept (`robin`), with the last 4 digits of the Steam ID added when that name is taken (`robin0001`), or `steam-000001` when the name cannot be used. `getSteamName()` is the name as Steam shows it.
+- A player made by Steam sign-in has no email: `email` in the API's answer is an empty string.
+- If your game passes a different identity to `getAuthTicketForWebApi`, send the same one as the third argument: `GameFuse.signInWithSteam(ticket, callback, "my-identity")`.
+
+### Which players carry Steam fields
+
+- `getSteamName()` and `getSteamAvatarUrl()` are set on every player with a Steam account that your game sees: friends, group members, chat participants. They are `undefined` for a player with no Steam account, and can be an empty string when Steam did not give them.
+- `getSteamID()` is only set for the signed-in player and for Steam friends. Other players do not get each other's Steam ID.
+- `getIsSteamUser()` is `true` when the player has a Steam account on them, `false` otherwise.
+
+### Link Steam to a player who already has an account
+
+A Steam sign-in is its own player. If your game had email or Google players before it went on Steam, link their Steam account once, and Steam sign-in finds that same player from then on:
+
+```js
+// the player is signed in by email (GameFuse.signIn) in the Steam build
+GameFuseUser.CurrentUser.linkSteam(ticket.getBytes(), function (message, hasError) {
+    ticket.cancel();
+    if (hasError && GameFuse.getLastSteamError().code === "steam_already_linked") {
+        // this Steam account already has its own player in your game
+    }
+});
+```
+
+`linkSteam(ticket, callback, identity)` fails with code `steam_already_linked` when that Steam account already has another player in this game, and `player_already_linked` when this player is linked to another Steam account. A guest cannot be linked.
+
+### Steam friends who also play your game
+
+```js
+GameFuseUser.CurrentUser.downloadSteamFriends(function (message, hasError) {
+    if (hasError) { console.log(message); return; }
+    for (const friend of GameFuseUser.CurrentUser.getSteamFriends()) {
+        console.log(friend.getUsername() + " is " + friend.getSteamName() + " on Steam");
+    }
+    if (GameFuseUser.CurrentUser.getSteamFriendsPrivate()) {
+        console.log("This player's Steam friends list is private");
+    }
+});
+```
+
+- The list holds at most 200 players, by username. Each has signed in to your game with Steam at least once.
+- Each one is a `GameFuseUser`, so you can send a GameFuse friend request (`friend.sendFriendRequest(callback)`), message them or invite them to a group.
+- The list is empty with `getSteamFriendsPrivate()` true when the player's Steam friends list is private.
+- `getSteamFriendsUnavailable()` says why the list is empty when it is not about privacy: `"not_steam_player"` (the signed-in player has no Steam account on them) or `"steam_not_set_up"` (the game has no Steam settings).
+- The library keeps the list for 60 seconds and shares one request between calls made at the same moment. `downloadSteamFriends(callback, true)` asks the server again. The server asks Steam at most once in 5 minutes for one player, and answers 429 after 12 calls a minute.
+
+### When a Steam call fails
+
+`GameFuse.getLastSteamError()` is `null` after a call that worked, and `{ message, code, status, retryAfter }` after one that failed:
+
+| `code` | Status | What it means |
+| --- | --- | --- |
+| `steam_not_set_up` | 422 | The game has no Steam App ID or Web API key saved on the dashboard. |
+| `steam_key_refused` | 422 | Steam refused the game's Web API key or App ID. Fix it on the dashboard. |
+| `steam_bad_ticket_format` | 422 | The ticket is not a hex string. |
+| `steam_bad_identity` | 422 | The identity holds a character Steam does not take. |
+| `steam_ticket_refused` | 401 | Steam refused the ticket. Ask Steam for a new one. |
+| `steam_ticket_reused` | 401 | GameFuse has had this ticket already. Ask Steam for a new one. |
+| `steam_already_linked`, `player_already_linked` | 409 | `linkSteam` only, see above. |
+| `steam_busy`, `steam_unavailable` | 503 | Steam is slow or down. Try again after `retryAfter` seconds. |
+| `game_not_found` | 404 | The game ID or token is wrong. |
+| `game_disabled` | 402 | The game is turned off (see the developer's billing page). |
+| `timeout` | none | GameFuse did not answer in 15 seconds (`GameFuse.steamRequestTimeoutMs`). |
+
+A 429 (too many calls) is plain text and has no code; `retryAfter` is set.
+
+### What is not included
+
+GameFuse does not set Steam achievements, write to Steam leaderboards, use Steam lobbies or Steam Networking, or take Steam Wallet payments. Use Steamworks for those next to GameFuse.
+
+Steam and Steamworks are trademarks of Valve Corporation. GameFuse is not affiliated with or endorsed by Valve.
 
 ## Creating store items on the web
 
@@ -626,6 +741,8 @@ npm test
 
 If `game-fuse-rails/multiplayer` is somewhere else, point the tests at it: `GAMEFUSE_MULTIPLAYER_DIR=/path/to/game-fuse-rails/multiplayer npm test`. The tests start the stack on ports 3191 (API) and 2691 (multiplayer host) and stop it when they finish.
 
+The Steam tests (`test/steam.test.mjs`) need nothing else: they use a small stand-in GameFuse server on localhost. Run only them with `node --test test/steam.test.mjs`.
+
 The game files tests (`test/files.test.mjs`) need nothing else either: they use a small stand-in GameFuse server on localhost. Run only them with `node --test test/files.test.mjs`.
 
 The error catcher's tests (`test/errors.test.mjs`) need nothing else: they use a small fake errors endpoint on localhost. Run only them with `node --test test/errors.test.mjs`.
@@ -688,6 +805,10 @@ clearLeaderboardEntries(string leaderboardName, Action < string, bool > callback
 refreshUserData(Action < string, bool > callback = null);   // load this player's data again
 deleteUser(Action < string, bool > callback = null);        // delete the signed-in player's account (the GameFuse server does not allow this yet)
 getFriends(); getIncomingFriendRequests(); getOutgoingFriendRequests();
+getSteamID(); getSteamName(); getSteamAvatarUrl(); getIsSteamUser();   // set for a player with a Steam account (the ID only for yourself and Steam friends)
+linkSteam(string or bytes ticket, Action < string, bool > callback = null, string identity = "gamefuse");   // link a Steam account to the signed-in player
+downloadSteamFriends(Action < string, bool > callback = null, bool force = false);   // Steam friends who play this game (kept 60 seconds)
+getSteamFriends(); getSteamFriendsPrivate(); getSteamFriendsUnavailable();
 getDirectChats(); getGroupChats();
 getGroups(); getGroupInvites(); getGroupJoinRequests(); getDownloadedAvailableGroups();
 getGameRounds();
@@ -703,6 +824,9 @@ getGameDescription();
 getStoreItems() //Gets all store items (your library)
 signIn(string email, string password, Action < string, bool > callback = null);
 signUp(string email, string password, string password_confirmation, string username, Action < string, bool > callback = null);
+signInWithSteam(string or bytes ticket, Action < string, bool > callback = null, string identity = "gamefuse");
+steamTicketToHex(bytes ticket, int length = undefined);   // lower-case hex
+getLastSteamError();   // { message, code, status, retryAfter } of the last failed Steam call, or null
 getLeaderboard(int limit, bool onePerUser, string LeaderboardName, Action < string, bool > callback = null); //Retrieves leaderboard for one specific Leaderboard Name
 catchErrors({ release, captureConsoleErrors });  // send uncaught errors to the dashboard's Errors tab
 sendError(Error or string errorOrMessage, object context = undefined);
