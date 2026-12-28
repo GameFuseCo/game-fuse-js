@@ -14,8 +14,9 @@ import { GameFuseMultiplayer } from '../V3/gameFuseMultiplayer.js';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 export const MULTIPLAYER_DIR = path.resolve(repoRoot, process.env.GAMEFUSE_MULTIPLAYER_DIR ?? '../game-fuse-rails/multiplayer');
-export const RAILS_PORT = 3191;
-export const HOST_PORT = 2691;
+// The stack's ports. Set GF_TEST_RAILS_PORT / GF_TEST_HOST_PORT when something else is using them.
+export const RAILS_PORT = Number(process.env.GF_TEST_RAILS_PORT) || 3191;
+export const HOST_PORT = Number(process.env.GF_TEST_HOST_PORT) || 2691;
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -28,13 +29,16 @@ export function multiplayerDirExists() {
   return existsSync(path.join(MULTIPLAYER_DIR, 'scripts', 'test-stack.mjs'));
 }
 
-// Starts the stack. Resolves with { apiUrl, hostUrl, gameId, gameToken, close() }.
-export async function startStack() {
+// Starts the stack. Resolves with { apiUrl, hostUrl, gameId, gameToken, p2pGameId, p2pGameToken,
+// relayGameId, relayGameToken, close() }: game 1 runs the SDK test room code, the p2p game is set up
+// for P2P Multiplayer (direct) and the relay game for its relay setup.
+// p2pFast: shorter P2P host-change times, so tests of a host that vanishes do not wait.
+export async function startStack({ p2pFast = false } = {}) {
   const script = path.join(MULTIPLAYER_DIR, 'scripts', 'test-stack.mjs');
   if (!existsSync(script)) {
     throw new Error(`The multiplayer test stack is not at ${script}. Set GAMEFUSE_MULTIPLAYER_DIR to game-fuse-rails/multiplayer.`);
   }
-  const child = spawn(process.execPath, [script, '--rails-port', String(RAILS_PORT), '--host-port', String(HOST_PORT), '--exit-with-stdin'], {
+  const child = spawn(process.execPath, [script, '--rails-port', String(RAILS_PORT), '--host-port', String(HOST_PORT), '--exit-with-stdin', ...(p2pFast ? ['--p2p-fast'] : [])], {
     cwd: MULTIPLAYER_DIR,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
