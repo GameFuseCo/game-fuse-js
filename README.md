@@ -701,6 +701,7 @@ Only the host can call these (as another player they throw `Only the host can ..
 | `round` | `(round)` | The game round was made, or a later player was added to it. |
 | `reconnecting` | `()` | This player lost the host and is getting back, or the host is changing. `session.send` does nothing meanwhile. |
 | `reconnected` | `()` | Connected again. |
+| `connect_failed` | `(player)` | On the host only, on direct only: this player is in the room but their game could not connect to the host's in 20 seconds (some networks block direct connections). It only tells: kicking them or waiting is up to your game. |
 | `closed` | `(reason, detail)` | Out of the match for good: `'left'`, `'ended'` (the host called `end`), `'kicked'` (`detail` is the host's reason), `'lost'` (could not connect or get back in time) or `'no_match'` (nobody else joined the queue within 180 seconds). |
 
 `session.on(event, listener)` returns a function that removes the listener. Messages, and the latest `players`, `host`, `state` and `round`, that arrive before you add a listener are kept and given to the first one.
@@ -721,7 +722,7 @@ For direct connections you can pass your own list of servers that help players f
 
 ### In Node
 
-Browsers can make direct connections by themselves. Node cannot, so for a game set to P2P install `node-datachannel` next to the SDK (relay needs nothing extra):
+Browsers can make direct connections by themselves. Node cannot, so for a game set to P2P install `node-datachannel` in your project (relay needs nothing extra). The SDK is not on npm: copy the `V3` folder (or `gameFuseFull.js`) into your project.
 
 ```
 npm install node-datachannel
@@ -732,7 +733,7 @@ const { GameFuseP2PMultiplayer } = require('./V3/gameFuseP2PMultiplayer.js');   
 const p2p = new GameFuseP2PMultiplayer({ gameId: 'Your Game ID Here', gameToken: 'your Game Token Here' });
 ```
 
-The client finds `node-datachannel` by itself. To use another WebRTC package, pass its class: `new GameFuseP2PMultiplayer({ gameId, gameToken, RTCPeerConnection })`.
+The client finds `node-datachannel` by itself, beside the SDK or in the folder your app is started in. To use another WebRTC package, pass its class: `new GameFuseP2PMultiplayer({ gameId, gameToken, RTCPeerConnection })`.
 
 ## Catch errors
 

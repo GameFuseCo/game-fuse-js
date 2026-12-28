@@ -22,7 +22,7 @@
 //
 // It needs gameFuseMultiplayer.js (for signing in, and for the relay setup). Browsers have RTCPeerConnection.
 // In Node: const { GameFuseP2PMultiplayer } = require('./V3/gameFuseP2PMultiplayer.js'), and for the direct
-// setup `npm install node-datachannel` (or pass { RTCPeerConnection } to the constructor).
+// setup `npm install node-datachannel` in your project (or pass { RTCPeerConnection } to the constructor).
 
 // ---- A session ------------------------------------------------------------------------------
 // What a game holds while it is in a match. The same for both setups: everything that differs
@@ -68,7 +68,7 @@ class GameFuseP2PSession {
         this.waitingFrames = [];      // what a client sent before it was first connected
         this.onSettled = null;        // called once somebody else is in, or the session closes
 
-        this.listeners = { players: [], host: [], message: [], state: [], round: [], reconnecting: [], reconnected: [], closed: [] };
+        this.listeners = { players: [], host: [], message: [], state: [], round: [], reconnecting: [], reconnected: [], connect_failed: [], closed: [] };
         this.unheardMessages = [];    // messages that arrived before anyone called on('message')
         this.unheard = { players: null, host: null, state: null, round: null, closed: null }; // the latest of each, likewise
     }
@@ -84,6 +84,9 @@ class GameFuseP2PSession {
 
     // Events: 'players' (players) · 'host' (host, isMe) · 'message' (type, data, from) · 'state' (state, patch)
     //         'round' (round) · 'reconnecting' () · 'reconnected' ()
+    //         'connect_failed' (player): on the host only, direct only. This player is in the room but their
+    //           game could not connect to the host's in 20 seconds (some networks block direct connections).
+    //           It only tells: kicking them, or waiting, is the game's choice.
     //         'closed' (reason, detail) with reason 'ended' | 'kicked' | 'left' | 'lost' | 'no_match'
     // Returns a function that removes the listener.
     on(event, listener) {
@@ -339,6 +342,12 @@ class GameFuseP2PSession {
         this.link.sendToPlayer(playerId, ["s", this.version, this.state]);
     }
 
+    // The host: this player is in the room, but their connection to the host has not opened.
+    linkConnectFailed(playerId) {
+        if (this.closed || !this.isHost) return;
+        this.emit("connect_failed", this.player(playerId));
+    }
+
     linkRound(round) {
         if (this.closed || !round || JSON.stringify(round) === JSON.stringify(this.round)) return;
         this.round = round;
@@ -468,6 +477,7 @@ class GameFuseP2PDirectLink {
     static get DISCONNECTED_MS() { return 5000; }    // a connection may be 'disconnected' this long
     static get LOST_MS() { return 30000; }           // how long to try to get back after losing the host
     static get GOODBYE_MS() { return 500; }          // a connection stays open this long after a 'bye' is sent on it
+    static get CONNECT_FAILED_MS() { return 20000; } // the host: a player in the room this long and not connected is told to the game
     static get NO_CONNECTION() { return "Could not connect to the host. Some networks block direct connections."; }
     static get NO_MATCH() { return "No one is online right now. Try again later."; }
 
@@ -491,6 +501,7 @@ class GameFuseP2PDirectLink {
         this.lost = null;          // a client that lost the host: { at, epoch }
         this.outbox = [];          // signals to send with the next sync
         this.toldConnected = null; // the host: the list of connected players GameFuse last took (null: none yet)
+        this.waitingFor = new Map(); // the host: player id -> { timer, told }, the players in the room who are not connected
         this.syncing = false;
         this.syncAgain = false;
         this.failingSince = null;
@@ -541,6 +552,7 @@ class GameFuseP2PDirectLink {
                 }
                 this.reportPlayers();
             }
+            this.watchWaiting();
             return;
         }
 
@@ -548,6 +560,7 @@ class GameFuseP2PDirectLink {
             // No longer the host: close every connection and carry on as a client.
             this.hosting = false;
             for (const id of [...this.peers.keys()]) this.closePeer(id);
+            this.watchWaiting();
             this.tries = 0;
             this.loseHost(false);
         }
@@ -797,6 +810,7 @@ class GameFuseP2PDirectLink {
                 const opened = () => {
                     if (this.peers.get(fromId) !== peer || peer.open) return;
                     peer.open = true;
+                    this.watchWaiting();
                     this.reportPlayers();
                     this.session.linkPeerUp(fromId);
                     this.syncNow(); // GameFuse is told who is connected
@@ -824,7 +838,33 @@ class GameFuseP2PDirectLink {
         if (this.stopped || this.peers.get(peer.id) !== peer) return;
         this.closePeer(peer.id);
         if (this.hosting) this.reportPlayers();
+        this.watchWaiting();
         this.syncNow(); // the calls to GameFuse start again: it is how this player's new offer comes in
+    }
+
+    // The host: starts a 20 s clock for each player who is in the room and present but not connected,
+    // and stops it when they connect, go, or are no longer present. When it runs out the game is told
+    // ('connect_failed'), once: again only if they connected after that and are then stuck again.
+    watchWaiting() {
+        const me = this.session.me.id;
+        const players = this.hosting && !this.stopped ? this.room.players : [];
+        for (const [id, waiting] of [...this.waitingFor]) {
+            const player = players.find((one) => one.id === id);
+            const open = this.peers.get(id)?.open === true;
+            if (player && !open && (player.present || waiting.told)) continue;
+            clearTimeout(waiting.timer);
+            this.waitingFor.delete(id);
+        }
+        for (const player of players) {
+            if (player.id === me || !player.present || this.waitingFor.has(player.id) || this.peers.get(player.id)?.open === true) continue;
+            const waiting = { told: false, timer: null };
+            waiting.timer = setTimeout(() => {
+                if (this.stopped || !this.hosting || this.waitingFor.get(player.id) !== waiting) return;
+                waiting.told = true;
+                this.session.linkConnectFailed(player.id);
+            }, GameFuseP2PDirectLink.CONNECT_FAILED_MS);
+            this.waitingFor.set(player.id, waiting);
+        }
     }
 
     // later: leave the connection open a moment, so a 'bye' just sent on it arrives.
@@ -943,6 +983,7 @@ class GameFuseP2PDirectLink {
         clearTimeout(this.syncTimer);
         clearTimeout(this.waitTimer);
         clearTimeout(this.goneTimer);
+        this.watchWaiting(); // stopped: this stops every clock
         if (!this.leaving) this.closeConnections();
     }
 
@@ -1249,14 +1290,43 @@ class GameFuseP2PMultiplayer {
     async peerConnectionClass() {
         if (this.RTCPeerConnection) return this.RTCPeerConnection;
         if (typeof globalThis.RTCPeerConnection === "function") return globalThis.RTCPeerConnection;
+        let looked = "";    // where node-datachannel was looked for and not found
+        let broken = null;  // it was found, but loading it threw this
         if (typeof process !== "undefined" && process.versions?.node) {
+            // The names are put together here so that a bundler for browsers does not go looking for them.
+            const name = ["node-datachannel", "polyfill"].join("/");
+            const take = (found) => { this.RTCPeerConnection = found.RTCPeerConnection ?? found.default?.RTCPeerConnection; };
             try {
-                const found = await import(["node-datachannel", "polyfill"].join("/"));
-                this.RTCPeerConnection = found.RTCPeerConnection ?? found.default?.RTCPeerConnection;
-            } catch { /* not installed: the error below says what to do */ }
+                take(await import(name)); // from the SDK's own folder
+            } catch (error) {
+                // "Cannot find package 'node-datachannel'": not installed there. Anything else: it is there and did not load.
+                const missing = /^(ERR_)?MODULE_NOT_FOUND$/.test(String(error?.code)) && /Cannot find (package|module) ["']node-datachannel/.test(String(error?.message));
+                if (!missing) broken = error;
+                // The SDK folder sits beside the app (it is not inside the app's node_modules): look from the app's folder too.
+                let file = null;
+                let appFolder = null;
+                try {
+                    appFolder = process.cwd();
+                    const { createRequire } = await import(["node", "module"].join(":"));
+                    const { pathToFileURL } = await import(["node", "url"].join(":"));
+                    file = pathToFileURL(createRequire(pathToFileURL(`${appFolder}/`)).resolve(name)).href;
+                } catch { /* not installed there either */ }
+                if (file) {
+                    try {
+                        take(await import(file));
+                    } catch (second) {
+                        broken ??= second;
+                    }
+                }
+                const sdkFolder = typeof __dirname === "string" ? __dirname : null;
+                looked = ` It was looked for from the SDK's folder${sdkFolder ? ` (${sdkFolder})` : ""}${appFolder ? ` and from the folder the app was started in (${appFolder})` : ""}.`;
+            }
+        }
+        if (!this.RTCPeerConnection && broken) {
+            throw Object.assign(new Error(`GameFuseP2PMultiplayer found node-datachannel but could not load it: ${broken?.message ?? broken}. Run \`npm install node-datachannel\` again in your project, or pass { RTCPeerConnection } to the constructor. Or set the game to Relay for P2P on its Multiplayer tab, which needs none.`), { code: "no_direct" });
         }
         if (!this.RTCPeerConnection) {
-            throw Object.assign(new Error("GameFuseP2PMultiplayer needs RTCPeerConnection to connect players directly. Browsers have it. In Node, run `npm install node-datachannel`, or pass { RTCPeerConnection } to the constructor. Or set the game to Relay for P2P on its Multiplayer tab, which needs none."), { code: "no_direct" });
+            throw Object.assign(new Error(`GameFuseP2PMultiplayer needs RTCPeerConnection to connect players directly. Browsers have it. In Node, run \`npm install node-datachannel\` in your project, or pass { RTCPeerConnection } to the constructor. Or set the game to Relay for P2P on its Multiplayer tab, which needs none.${looked}`), { code: "no_direct" });
         }
         return this.RTCPeerConnection;
     }

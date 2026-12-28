@@ -5,6 +5,9 @@
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
 import { GameFuseP2PMultiplayer, GameFuseP2PSession, GameFuseP2PDirectLink } from '../V3/gameFuseP2PMultiplayer.js';
 import { startStack, nextEvent, until, leaveAll, sleep } from './helpers.mjs';
 
@@ -748,4 +751,222 @@ test('mergePatch follows RFC 7396 and does not change its input', () => {
   assert.deepEqual(merge({ a: 'b' }, { a: { c: null } }), { a: {} });
   assert.deepEqual(merge({}, { a: { bb: { ccc: null } } }), { a: { bb: {} } });
   assert.deepEqual(merge({ a: 1 }, ['x']), ['x']);
+});
+
+// ---- node-datachannel beside the app, not beside the SDK ----------------------------------------
+
+// The SDK file run as it would be from a folder with no node-datachannel above it: its own
+// import of the package is answered by sdkImport (which throws), every other import is real.
+// (Its `import(` is swapped for a function here: Node only lets a test answer a script's imports
+// with --experimental-vm-modules.)
+// cwd: the folder the app was started in. Returns find() and the list of what was imported.
+function sdkBesideTheApp({ cwd, sdkImport, fileImport = (specifier) => import(specifier) }) {
+  const source = readFileSync(new URL('../V3/gameFuseP2PMultiplayer.js', import.meta.url), 'utf8');
+  const swapped = source.replaceAll('await import(', 'await gfTestImport(');
+  assert.equal(swapped.split('gfTestImport(').length - 1, 4, 'the SDK\'s imports: the package, node:module, node:url, the file that was found');
+  const imported = [];
+  const gfTestImport = async (specifier) => {
+    imported.push(specifier);
+    if (specifier === 'node-datachannel/polyfill') return sdkImport();
+    return specifier.startsWith('file:') ? fileImport(specifier) : import(specifier);
+  };
+  const context = vm.createContext({ console, gfTestImport, process: { versions: { node: process.versions.node }, cwd: () => cwd } });
+  const P2P = vm.runInContext(`${swapped}\n;GameFuseP2PMultiplayer`, context, { filename: '/games/sdk/V3/gameFuseP2PMultiplayer.js' });
+  return { find: () => P2P.prototype.peerConnectionClass.call({}), imported };
+}
+
+// What Node throws when the package is not in any node_modules above the importing file.
+const notInstalled = () => {
+  throw Object.assign(new Error("Cannot find package 'node-datachannel' imported from /games/sdk/V3/gameFuseP2PMultiplayer.js"), { code: 'ERR_MODULE_NOT_FOUND' });
+};
+
+test('direct: node-datachannel that is not beside the SDK is found from the folder the app was started in', async () => {
+  const { find, imported } = sdkBesideTheApp({ cwd: process.cwd(), sdkImport: notInstalled });
+  assert.equal(typeof await find(), 'function');
+  assert.equal(imported[0], 'node-datachannel/polyfill', 'the SDK\'s own folder is tried first');
+  assert.match(imported.at(-1), /^file:.*node_modules\/node-datachannel\//, 'then the file found from the app\'s folder');
+});
+
+test('direct: node-datachannel found nowhere rejects with no_direct, the advice, and where it was looked for', async () => {
+  const nowhere = path.parse(process.cwd()).root; // no node_modules above it
+  const { find, imported } = sdkBesideTheApp({ cwd: nowhere, sdkImport: notInstalled });
+  await assert.rejects(find(), (error) => {
+    assert.equal(error.code, 'no_direct');
+    assert.match(error.message, /npm install node-datachannel/);
+    assert.match(error.message, /Relay/);
+    assert.match(error.message, /looked for from the SDK's folder and from the folder the app was started in \(/);
+    assert.ok(error.message.includes(`(${nowhere})`), error.message);
+    return true;
+  });
+  assert.equal(imported.some((specifier) => specifier.startsWith('file:')), false, 'nothing was found, so nothing was loaded');
+});
+
+test('direct: node-datachannel that is found but does not load rejects with no_direct and the real error', async () => {
+  // found from the app's folder, and loading it throws
+  const wrongBuild = () => { throw new Error('The module was compiled against a different Node.js version'); };
+  let sdk = sdkBesideTheApp({ cwd: process.cwd(), sdkImport: notInstalled, fileImport: wrongBuild });
+  await assert.rejects(sdk.find(), (error) => {
+    assert.equal(error.code, 'no_direct');
+    assert.match(error.message, /found node-datachannel but could not load it: The module was compiled against a different Node\.js version/);
+    assert.match(error.message, /Relay/);
+    return true;
+  });
+  assert.match(sdk.imported.at(-1), /^file:/);
+
+  // found beside the SDK, and loading it throws: the app's folder is still tried, and can save it
+  sdk = sdkBesideTheApp({ cwd: path.parse(process.cwd()).root, sdkImport: () => { throw new Error('dlopen failed: wrong architecture'); } });
+  await assert.rejects(sdk.find(), (error) => {
+    assert.equal(error.code, 'no_direct');
+    assert.match(error.message, /could not load it: dlopen failed: wrong architecture/);
+    return true;
+  });
+  sdk = sdkBesideTheApp({ cwd: process.cwd(), sdkImport: () => { throw new Error('dlopen failed: wrong architecture'); } });
+  assert.equal(typeof await sdk.find(), 'function');
+});
+
+// ---- connect_failed ---------------------------------------------------------------------------------
+
+// A direct link that is the host (player 1) of a room GameFuse never answers for, with no real
+// connections: a test says who is in the room with room(), and opens or ends a player's connection itself.
+function hostingLink(players) {
+  const session = new GameFuseP2PSession('direct');
+  const describe = (list) => ({
+    id: 1, code: 'ABCDEF', status: 'open', epoch: 1, host_id: 1, me: { id: 1, name: 'host', seat: 0 },
+    players: [{ id: 1, present: true }, ...list].map((player, seat) => ({ name: `p${player.id}`, seat, options: {}, ...player })),
+  });
+  const link = new GameFuseP2PDirectLink({ api: () => new Promise(() => {}) }, session, describe(players), { PeerConnection: null, iceServers: [], waitSeconds: null });
+  session.link = link;
+  session.me = link.firstRoom.me;
+  link.applyRoom(link.firstRoom);
+  const failed = [];
+  session.on('connect_failed', (...args) => failed.push(args));
+  return {
+    session,
+    link,
+    failed,
+    room: (list) => link.applyRoom(describe(list)),
+    // as when the player's data channel opens on the host
+    open: (id) => { link.peers.set(id, { id, pc: null, channel: null, open: true }); link.watchWaiting(); link.reportPlayers(); },
+    end: (id) => link.peerEnded(link.peers.get(id)),
+  };
+}
+
+test('direct: connect_failed is a static 20 s and a known event', () => {
+  assert.equal(GameFuseP2PDirectLink.CONNECT_FAILED_MS, 20_000);
+  const session = new GameFuseP2PSession('direct');
+  assert.equal(typeof session.on('connect_failed', () => {}), 'function');
+  assert.throws(() => session.on('connect_fail', () => {}), /The events are: .*connect_failed/);
+});
+
+test('direct: the host is told connect_failed once for a player in the room 20 s who never connected', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { session, failed, room } = hostingLink([{ id: 2, present: true }]);
+  t.mock.timers.tick(19_999);
+  assert.deepEqual(failed, []);
+  t.mock.timers.tick(1);
+  assert.equal(failed.length, 1);
+  assert.equal(failed[0].length, 1, 'one argument: the player');
+  assert.deepEqual(failed[0][0], { id: 2, name: 'p2', seat: 1, connected: false, options: {} });
+  assert.deepEqual(failed[0][0], session.players[1], 'the same shape as in the players event');
+
+  // not again: not as time goes by, not as GameFuse describes the room again, not if they stop and start being present
+  t.mock.timers.tick(60_000);
+  room([{ id: 2, present: true }]);
+  room([{ id: 2, present: false }]);
+  room([{ id: 2, present: true }]);
+  t.mock.timers.tick(60_000);
+  assert.equal(failed.length, 1);
+  assert.equal(session.closed, false, 'the event only tells: the player is still in the room');
+  assert.deepEqual(session.players.map((p) => p.id), [1, 2]);
+});
+
+test('direct: connect_failed does not fire for a slow player, the host itself, or a player who is not present', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { failed, room, open } = hostingLink([{ id: 2, present: true }, { id: 3, present: false }]);
+  t.mock.timers.tick(19_000);
+  open(2); // slow, but in time
+  t.mock.timers.tick(120_000);
+  assert.deepEqual(failed, [], 'not the slow player, not the host, not the one who is away');
+
+  // the 20 s are 20 s of being present, in a row
+  room([{ id: 2, present: true }, { id: 3, present: true }]);
+  t.mock.timers.tick(15_000);
+  room([{ id: 2, present: true }, { id: 3, present: false }]);
+  t.mock.timers.tick(15_000);
+  room([{ id: 2, present: true }, { id: 3, present: true }]);
+  t.mock.timers.tick(19_999);
+  assert.deepEqual(failed, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(failed.map(([player]) => player.id), [3]);
+});
+
+test('direct: connect_failed fires again only for a player who connected and is then stuck again', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { failed, open, end } = hostingLink([{ id: 2, present: true }]);
+  t.mock.timers.tick(20_000);
+  assert.equal(failed.length, 1);
+  open(2); // got in after all
+  t.mock.timers.tick(60_000);
+  assert.equal(failed.length, 1, 'nothing while they are connected');
+  end(2);  // dropped, and their new try does not get through
+  t.mock.timers.tick(19_999);
+  assert.equal(failed.length, 1);
+  t.mock.timers.tick(1);
+  assert.deepEqual(failed.map(([player]) => player.id), [2, 2]);
+  t.mock.timers.tick(60_000);
+  assert.equal(failed.length, 2);
+});
+
+test('direct: connect_failed is not told about a player who left or was kicked, after the session closed, or on a client', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let { session, link, failed, room } = hostingLink([{ id: 2, present: true }, { id: 3, present: true }]);
+  t.mock.timers.tick(10_000);
+  room([{ id: 3, present: true }]); // player 2 is gone from the room
+  t.mock.timers.tick(10_000);
+  assert.deepEqual(failed.map(([player]) => player.id), [3]);
+
+  ({ session, link, failed } = hostingLink([{ id: 2, present: true }]));
+  session.leave();
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(failed, []);
+  assert.equal(link.waitingFor.size, 0);
+
+  // no longer the host: the clocks stop, and a client's session never has the event
+  ({ session, link, failed } = hostingLink([{ id: 2, present: true }]));
+  link.hosting = false;
+  link.watchWaiting();
+  assert.equal(link.waitingFor.size, 0);
+  session.hostId = 2;
+  session.linkConnectFailed(2);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(failed, []);
+});
+
+// One client's game cannot make connections at all (as behind a network that blocks them); the 20 s are cut short.
+test('connect_failed with real players: the host hears it for the one player who cannot connect; clients and relay never do', async (t) => {
+  const real = Object.getOwnPropertyDescriptor(GameFuseP2PDirectLink, 'CONNECT_FAILED_MS');
+  Object.defineProperty(GameFuseP2PDirectLink, 'CONNECT_FAILED_MS', { configurable: true, get: () => 2500 });
+  t.after(() => Object.defineProperty(GameFuseP2PDirectLink, 'CONNECT_FAILED_MS', real));
+  class Blocked { constructor() { throw new Error('blocked'); } }
+  const warn = console.warn;
+  console.warn = () => {}; // the blocked player's SDK says it could not start a connection
+  t.after(() => { console.warn = warn; });
+
+  const a = await (await newPlayer('direct')).createRoom({ maxPlayers: 3 });
+  const b = await (await newPlayer('direct', { RTCPeerConnection: Blocked })).joinRoom(a.code);
+  const c = await (await newPlayer('direct')).joinRoom(a.code);
+  const [ra, rb] = await newRoom('relay', 2);
+  t.after(() => leaveAll(a, b, c, ra, rb));
+  const failed = { a: [], other: [] };
+  a.on('connect_failed', (player) => failed.a.push(player));
+  for (const session of [b, c, ra, rb]) session.on('connect_failed', (player) => failed.other.push(player));
+
+  await until(() => failed.a.length > 0, 'connect_failed on the host', 15_000);
+  await sleep(4000);
+  assert.deepEqual(failed.a.map((player) => player.id), [b.me.id], 'once, and only for the player who could not connect');
+  assert.deepEqual(failed.a[0], a.players.find((player) => player.id === b.me.id));
+  assert.equal(failed.a[0].connected, false);
+  assert.deepEqual(failed.other, []);
+  assert.equal(a.players.find((player) => player.id === c.me.id).connected, true);
+  assert.deepEqual(a.players.map((player) => player.id), [a.me.id, b.me.id, c.me.id], 'nobody was removed');
 });
