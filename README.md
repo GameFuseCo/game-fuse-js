@@ -20,7 +20,7 @@ With this setup, you can now connect via your game client. Check the most recent
 ### PixiJs, BabylonJs, etc
 If your game engine has an editable HTML file, you can paste the following in the <head> tag of the HTML document:
 ```
-<script src="https://cdn.jsdelivr.net/gh/GameFuseCo/game-fuse-js@102a0e40880c153a4b11d3e713a43dc55bf37546/gameFuseFull.min.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/GameFuseCo/game-fuse-js@2.0.0/gameFuseFull.min.js"></script>
 ```
 
 That one file is the whole SDK: sign in, user data, store, leaderboards, friends, chat, groups, game rounds, the error catcher and realtime multiplayer. It talks to GameFuse's v3 API. The link is pinned to one commit so your game does not change under you; to update, swap in the newest commit from this repo. You do not need the files in `V2/` or the separate files in `V3/` (they are the source the one file is built from).
@@ -32,7 +32,7 @@ const { GameFuse, GameFuseUser } = require('./gameFuseFull.js');
 ```
 
 ### Playcanvas
-Playcanvas has a different method, in your scene, go to the settings wheel on the top bar, then click on "external scripts" on the left panel that is opened, then paste the following in a new enty: "https://cdn.jsdelivr.net/gh/GameFuseCo/game-fuse-js@102a0e40880c153a4b11d3e713a43dc55bf37546/gameFuseFull.min.js". This effectivly does the same thing as the prior method on build. If you would like to see an example in action, check out https://playcanvas.com/editor/scene/1799045
+Playcanvas has a different method, in your scene, go to the settings wheel on the top bar, then click on "external scripts" on the left panel that is opened, then paste the following in a new enty: "https://cdn.jsdelivr.net/gh/GameFuseCo/game-fuse-js@2.0.0/gameFuseFull.min.js". This effectivly does the same thing as the prior method on build. If you would like to see an example in action, check out https://playcanvas.com/editor/scene/1799045
 
 
 ## Connecting to Game Fuse
@@ -539,7 +539,7 @@ The multiplayer client is `V3/gameFuseMultiplayer.js`. It is also included in `g
 
 ```
 <!-- already included in gameFuseFull.min.js; on its own: -->
-<script src="https://cdn.jsdelivr.net/gh/GameFuseCo/game-fuse-js@102a0e40880c153a4b11d3e713a43dc55bf37546/V3/gameFuseMultiplayer.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/GameFuseCo/game-fuse-js@2.0.0/V3/gameFuseMultiplayer.js"></script>
 ```
 
 In Node 22 or later (or with a bundler):
