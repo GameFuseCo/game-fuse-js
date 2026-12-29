@@ -5,7 +5,7 @@ Use Game Fuse Javascript in your JS Game project to easily add authenticaion, us
 
 - **Sign in with Steam:** `GameFuse.signInWithSteam(ticket, callback)` signs a player in with their Steam account, with no email or password. Players carry their Steam name and avatar, and `downloadSteamFriends` lists their Steam friends who play your game, and `linkSteam` links a Steam account to a player who already has an account. See [Sign in with Steam](#sign-in-with-steam).
 - **Realtime multiplayer:** `GameFuseMultiplayer` is built into `gameFuseFull.min.js`. It covers matchmaking queues, private rooms with a 6-character code, messages both ways and reconnecting after a drop. Your game logic runs on GameFuse's servers. See [Multiplayer](#multiplayer) below and the [docs](https://docs.gamefuse.co/Multiplayer/overview/).
-- **P2P Multiplayer:** `GameFuseP2PMultiplayer` is built into `gameFuseFull.min.js`. GameFuse matches the players and makes the game round, the players send game data straight to each other, and one player's game is the host. No room code and no multiplayer server to pay for. See [P2P Multiplayer](#p2p-multiplayer) below.
+- **P2P Multiplayer:** `GameFuseP2PMultiplayer` is built into `gameFuseFull.min.js`. GameFuse matches the players and makes the game round, and one player's game is the host. Messages pass through a GameFuse multiplayer server that only forwards them, so there is nothing to upload and it works on every network. See [P2P Multiplayer](#p2p-multiplayer) below.
 - **Game files:** `GameFuse.downloadFile('maps/forest.webp')` downloads a file you uploaded on the Files tab of your game, in memory or kept on the device with `{ store: true }`. See [Game files](#game-files).
 - **Catch errors:** one line, `GameFuse.catchErrors()`, sends your game's errors to the Errors tab of your game on the GameFuse dashboard. See [Catch errors](#catch-errors).
 - **AI coding tools (MCP):** connect Claude Code, Cursor and others to your GameFuse games. See [AI coding tools (MCP)](#ai-coding-tools-mcp).
@@ -621,9 +621,9 @@ gamefuse multiplayer deploy                  # run inside that folder: uploads t
 
 ## P2P Multiplayer
 
-With P2P Multiplayer, GameFuse matches the players and makes the game round, and the players then send game data straight to each other. One player's game is the host: it holds the shared state, and every other player talks only to the host. There is no room code to upload and no multiplayer server runs the match, so there is no multiplayer server to pay for. If the host leaves or drops, another player becomes the host and the match goes on.
+With P2P Multiplayer, GameFuse matches the players and makes the game round. One player's game is the host: it holds the shared state, and every other player talks only to the host. Messages pass through a GameFuse multiplayer server that only forwards them: it runs none of your game, so there is nothing to upload, and it works on every network. If the host leaves or drops, another player becomes the host and the match goes on.
 
-Choose P2P on your game's Multiplayer tab in the GameFuse dashboard. The client is `V3/gameFuseP2PMultiplayer.js`, class `GameFuseP2PMultiplayer`. It is in the same `gameFuseFull.min.js` as the rest of the SDK, so the script tag from Getting Started already has it. On its own it needs `V3/gameFuseMultiplayer.js` loaded first.
+Choose P2P Multiplayer on your game's Multiplayer tab in the GameFuse dashboard. The client is `V3/gameFuseP2PMultiplayer.js`, class `GameFuseP2PMultiplayer`. It is in the same `gameFuseFull.min.js` as the rest of the SDK, so the script tag from Getting Started already has it. On its own it needs `V3/gameFuseMultiplayer.js` loaded first.
 
 ```
 const p2p = new GameFuseP2PMultiplayer({ gameId: 'Your Game ID Here', gameToken: 'your Game Token Here' });
@@ -669,7 +669,7 @@ if (session.isHost) {
 | | |
 |---|---|
 | `session.code` | The room's 6-character code. |
-| `session.transport` | `'direct'` or `'relay'` (see below). |
+| `session.transport` | Always `'relay'`: messages pass through a GameFuse multiplayer server. |
 | `session.me` | `{ id, name, seat }` |
 | `session.players` | `[{ id, name, seat, connected, options }]`. `options` is what that player joined with. |
 | `session.host`, `session.isHost` | The host player, and whether that is this player. |
@@ -699,41 +699,39 @@ Only the host can call these (as another player they throw `Only the host can ..
 | `message` | `(type, data, from)` | A message arrived. `from` is the player who sent it. |
 | `state` | `(state, patch)` | The shared state changed (on the host too). `patch` is `null` when the whole state was replaced. |
 | `round` | `(round)` | The game round was made, or a later player was added to it. |
-| `reconnecting` | `()` | This player lost the host and is getting back, or the host is changing. `session.send` does nothing meanwhile. |
+| `reconnecting` | `()` | This player lost the connection and is getting back. `session.send` does nothing meanwhile. |
 | `reconnected` | `()` | Connected again. |
-| `connect_failed` | `(player)` | On the host only, on direct only: this player is in the room but their game could not connect to the host's in 20 seconds (some networks block direct connections). It only tells: kicking them or waiting is up to your game. |
-| `closed` | `(reason, detail)` | Out of the match for good: `'left'`, `'ended'` (the host called `end`), `'kicked'` (`detail` is the host's reason), `'lost'` (could not connect or get back in time) or `'no_match'` (nobody else joined the queue within 180 seconds). |
+| `closed` | `(reason, detail)` | Out of the match for good: `'left'`, `'ended'` (the host called `end`), `'kicked'` (`detail` is the host's reason), `'lost'` (could not get back in time) or `'no_match'` (nobody else joined the queue within 180 seconds; pass `waitSeconds` to `new GameFuseP2PMultiplayer` for a shorter wait). |
 
 `session.on(event, listener)` returns a function that removes the listener. Messages, and the latest `players`, `host`, `state` and `round`, that arrive before you add a listener are kept and given to the first one.
 
-One message, or the whole state, is at most 48 KB as JSON; a bigger one throws an error. `maxPlayers` is 2 to 16, or 2 to 32 on relay (default 2).
-
-On direct, players stop calling GameFuse once they are connected to each other: when everyone in the room is connected and the room is locked (the host called `lock`, or the room filled up), no player calls GameFuse again until the host calls `end`. A player who loses the connection calls GameFuse again only until they are back.
+One message, or the whole state, is at most 48 KB as JSON; a bigger one throws an error. `maxPlayers` is 2 to 32 (default 2).
 
 When the host changes, the new host keeps its copy of the state and sends it to everyone, so keep everything the match needs in `session.state`.
 
-A join that fails rejects with an `Error`; `error.code` says why when GameFuse gave a reason: `'not_enabled'` (multiplayer is off for the game), `'wrong_setup'` (the game is not set to P2P or relay), `'country_not_allowed'`, `'plan_limit'` (the game has used its plan's P2P matchmaking for the month), `'not_found'` (no room with that code), `'full'`, `'no_match'`, `'no_direct'` (the game is set to P2P and there is no `RTCPeerConnection` here), `'cancelled'` (after `p2p.leaveQueue()`), `'busy'` (too many calls; try again in a moment).
+A join that fails rejects with an `Error`; `error.code` says why when GameFuse gave a reason: `'not_enabled'` (multiplayer is off for the game), `'wrong_setup'` (the game is not set to P2P Multiplayer), `'country_not_allowed'`, `'not_found'` (no room with that code), `'full'`, `'no_match'`, `'cancelled'` (after `p2p.leaveQueue()`), `'busy'` (too many calls; try again in a moment).
 
-### Relay
-
-Some networks block direct connections between players. For those, set the game to relay on its Multiplayer tab: every message then goes through the GameFuse multiplayer server, which only passes it on. One player's game is still the host, and your game code stays the same: the client asks GameFuse which way the game is set up, and `session.transport` says `'direct'` or `'relay'`. Relay uses multiplayer server time, like room code on GameFuse's servers does.
-
-For direct connections you can pass your own list of servers that help players find each other, for example with a TURN server: `new GameFuseP2PMultiplayer({ gameId, gameToken, iceServers: [{ urls: 'turn:turn.example.com', username: '...', credential: '...' }] })`.
+P2P Multiplayer uses multiplayer server time, like room code on GameFuse's servers does.
 
 ### In Node
 
-Browsers can make direct connections by themselves. Node cannot, so for a game set to P2P install `node-datachannel` in your project (relay needs nothing extra). The SDK is not on npm: copy the `V3` folder (or `gameFuseFull.js`) into your project.
-
-```
-npm install node-datachannel
-```
+The same class works in Node (22 or later), with nothing else to install. The SDK is not on npm: copy the `V3` folder (or `gameFuseFull.js`) into your project.
 
 ```
 const { GameFuseP2PMultiplayer } = require('./V3/gameFuseP2PMultiplayer.js');   // or from './gameFuseFull.js'
 const p2p = new GameFuseP2PMultiplayer({ gameId: 'Your Game ID Here', gameToken: 'your Game Token Here' });
 ```
 
-The client finds `node-datachannel` by itself, beside the SDK or in the folder your app is started in. To use another WebRTC package, pass its class: `new GameFuseP2PMultiplayer({ gameId, gameToken, RTCPeerConnection })`.
+### Changed: players no longer connect straight to each other
+
+Earlier versions could also connect the players' games straight to each other. That did not work on many networks, so it is gone: every match now passes its messages through a GameFuse multiplayer server. Game code does not change. What went with it:
+
+- The `iceServers` and `RTCPeerConnection` options of `new GameFuseP2PMultiplayer(...)` are ignored.
+- The `connect_failed` event never fires (listening for it is still allowed).
+- The `'no_direct'` error code is no longer given.
+- `session.transport` is always `'relay'`.
+- `maxPlayers` can be up to 32 for every game.
+- Node needs no `node-datachannel` package.
 
 ## Catch errors
 
@@ -858,7 +856,7 @@ npm test
 
 If `game-fuse-rails/multiplayer` is somewhere else, point the tests at it: `GAMEFUSE_MULTIPLAYER_DIR=/path/to/game-fuse-rails/multiplayer npm test`. The tests start the stack on ports 3191 (API) and 2691 (multiplayer host) and stop it when they finish. If something else is using those ports, set `GF_TEST_RAILS_PORT` and `GF_TEST_HOST_PORT`.
 
-The P2P Multiplayer tests (`test/p2p.test.mjs`) use the same stack, for both the direct and the relay setup. The direct ones make real connections between players with `node-datachannel`, which `npm install` puts in place.
+The P2P Multiplayer tests (`test/p2p.test.mjs`) use the same stack: its game that is set to P2P Multiplayer, on the real multiplayer host.
 
 The Steam tests (`test/steam.test.mjs`) need nothing else: they use a small stand-in GameFuse server on localhost. Run only them with `node --test test/steam.test.mjs`.
 
@@ -1015,7 +1013,7 @@ send(string type, any data);
 leave();
 
 ###GameFuseP2PMultiplayer.js
-new GameFuseP2PMultiplayer({ gameId, gameToken, apiUrl, iceServers, RTCPeerConnection, waitSeconds = 180, autoReconnect });  // all optional after GameFuse.setUpGame
+new GameFuseP2PMultiplayer({ gameId, gameToken, apiUrl, waitSeconds = 180, autoReconnect });  // all optional after GameFuse.setUpGame
 signInAsGuest();                    // async
 useToken(string authenticationToken = GameFuseUser.CurrentUser's token);
 joinQueue(string queue, { maxPlayers = 2, clientVersion, options = {} });   // async, resolves with a session
@@ -1024,7 +1022,7 @@ joinRoom(string code, { options = {} });                                    // a
 leaveQueue();
 
 ###The session (from GameFuseP2PMultiplayer)
-code; transport;                    // the room's 6-character code; 'direct' | 'relay'
+code; transport;                    // the room's 6-character code; always 'relay'
 me;                                 // { id, name, seat }
 players;                            // [{ id, name, seat, connected, options }]
 host; isHost;                       // the host player; whether that is me

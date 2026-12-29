@@ -1,7 +1,8 @@
 // V3
-// GameFuse P2P Multiplayer: GameFuse matches the players and makes the game round; the players then
-// send game data straight to each other. One player's game is the host, the others are clients that
-// talk only to the host. No room code is uploaded and no multiplayer server runs the game.
+// GameFuse P2P Multiplayer: GameFuse matches the players and makes the game round. One player's game
+// is the host, the others are clients that talk only to the host. Every message passes through a
+// GameFuse multiplayer server that only forwards it: it runs no game code, so there is nothing to
+// upload, and it works on every network.
 //
 //   <script src="gameFuseMultiplayer.js"></script>
 //   <script src="gameFuseP2PMultiplayer.js"></script>       (both are included in gameFuseFull.js / .min.js)
@@ -14,19 +15,12 @@
 //   session.send('move', { x: 1 });                // to the host
 //   if (session.isHost) session.updateState({ score: { red: 1 } });
 //
-// A game is set up one of two ways on its Multiplayer tab, and this client asks GameFuse which:
-//   direct: players connect to each other with WebRTC data channels (RTCPeerConnection).
-//   relay:  the same calls, but every message goes through the GameFuse multiplayer server, which only
-//           passes it on. For players whose networks block direct connections.
-// Game code is the same for both.
-//
-// It needs gameFuseMultiplayer.js (for signing in, and for the relay setup). Browsers have RTCPeerConnection.
-// In Node: const { GameFuseP2PMultiplayer } = require('./V3/gameFuseP2PMultiplayer.js'), and for the direct
-// setup `npm install node-datachannel` in your project (or pass { RTCPeerConnection } to the constructor).
+// It needs gameFuseMultiplayer.js (for signing in and for the connection to the multiplayer server).
+// In Node: const { GameFuseP2PMultiplayer } = require('./V3/gameFuseP2PMultiplayer.js'). Nothing else to install.
 
 // ---- A session ------------------------------------------------------------------------------
-// What a game holds while it is in a match. The same for both setups: everything that differs
-// (how frames travel, how the host is chosen) is in the link below it.
+// What a game holds while it is in a match. How frames travel, and who the host is, comes from
+// the link below it.
 //
 // Frames (each a JSON array):
 //   client -> host   ["m", type, data]            a message for the host's game
@@ -34,8 +28,6 @@
 //                    ["all", type, data]          for everyone else
 //                    ["resync"]                   "send me the whole state" (a change to it was missed)
 //   host -> client   ["m", fromId, type, data]    a message
-//                    ["p", players]               the player list (direct only)
-//                    ["round", round]             the game round (direct only)
 //                    ["s", version, state]        the whole state
 //                    ["d", version, patch]        a change to the state (JSON merge patch)
 //                    ["bye", reason, detail]      'ended' | 'kicked'
@@ -44,12 +36,10 @@ class GameFuseP2PSession {
     // One message, or the whole state, as JSON.
     static get MESSAGE_MAX_BYTES() { return 48 * 1024; }
     static get BUFFERED_MESSAGES_MAX() { return 200; }
-    // A frame longer than this is dropped before it is read (a sender stays under 48 KB).
-    static get FRAME_MAX_BYTES() { return 64 * 1024; }
     static get RESYNC_MS() { return 1000; }
 
     constructor(transport) {
-        this.transport = transport;   // 'direct' | 'relay'
+        this.transport = transport;   // always 'relay'
         this.code = null;             // the room's 6-character code
         this.me = null;               // { id, name, seat }
         this.players = [];            // [{ id, name, seat, connected, options }]
@@ -58,7 +48,7 @@ class GameFuseP2PSession {
         this.closed = false;
         this.reconnecting = false;
 
-        this.link = null;             // a GameFuseP2PDirectLink or a GameFuseP2PRelayLink
+        this.link = null;             // a GameFuseP2PRelayLink
         this.hostId = null;
         this.version = 0;             // goes up by 1 with every change to the state
         this.stateBytesAtMost = 2;    // the state as JSON is no bigger than this ("{}" to start with)
@@ -68,7 +58,7 @@ class GameFuseP2PSession {
         this.waitingFrames = [];      // what a client sent before it was first connected
         this.onSettled = null;        // called once somebody else is in, or the session closes
 
-        this.listeners = { players: [], host: [], message: [], state: [], round: [], reconnecting: [], reconnected: [], connect_failed: [], closed: [] };
+        this.listeners = { players: [], host: [], message: [], state: [], round: [], reconnecting: [], reconnected: [], closed: [] };
         this.unheardMessages = [];    // messages that arrived before anyone called on('message')
         this.unheard = { players: null, host: null, state: null, round: null, closed: null }; // the latest of each, likewise
     }
@@ -84,12 +74,12 @@ class GameFuseP2PSession {
 
     // Events: 'players' (players) · 'host' (host, isMe) · 'message' (type, data, from) · 'state' (state, patch)
     //         'round' (round) · 'reconnecting' () · 'reconnected' ()
-    //         'connect_failed' (player): on the host only, direct only. This player is in the room but their
-    //           game could not connect to the host's in 20 seconds (some networks block direct connections).
-    //           It only tells: kicking them, or waiting, is the game's choice.
     //         'closed' (reason, detail) with reason 'ended' | 'kicked' | 'left' | 'lost' | 'no_match'
     // Returns a function that removes the listener.
     on(event, listener) {
+        // Older versions had a 'connect_failed' event for players who could not connect straight to the host.
+        // It can no longer happen; game code that still listens for it keeps working and never hears it.
+        if (event === "connect_failed") return () => {};
         const list = this.listeners[event];
         if (!list) throw new Error(`session.on: there is no "${event}" event. The events are: ${Object.keys(this.listeners).join(", ")}.`);
         list.push(listener);
@@ -145,7 +135,7 @@ class GameFuseP2PSession {
         this.sendMessage("broadcast", "all", undefined, type, data);
     }
 
-    // The data is written as JSON once: that text is measured and is what goes out.
+    // The data is written as JSON once, and the whole frame is measured.
     sendMessage(call, kind, playerId, type, data) {
         if (typeof type !== "string" || type === "") {
             throw new Error(`session.${call}: the message type must be a non-empty string, for example session.send("move", { x: 1 }).`);
@@ -155,22 +145,24 @@ class GameFuseP2PSession {
         const text = kind === "to" ? `["to",${JSON.stringify(playerId) ?? "null"},${typeJson},${dataJson}]` : `["${kind}",${typeJson},${dataJson}]`;
         GameFuseP2PSession.limit(text, `session.${call}: this message`);
         if (this.closed) return;
+        // What goes out is the JSON that was measured, read back: a copy of the game's data with only JSON values in it.
+        data = JSON.parse(dataJson);
         if (this.isHost) {
             const me = this.me.id;
             if (kind === "m" || (kind === "to" && playerId === me)) {
-                // To the host's own game: a copy, as a client's message would arrive.
-                this.emit("message", type, JSON.parse(dataJson), this.player(me));
+                // To the host's own game, as a client's message would arrive.
+                this.emit("message", type, data, this.player(me));
             } else if (kind === "to") {
-                this.link.sendToPlayer(playerId, ["m", me, type, data], `["m",${me},${typeJson},${dataJson}]`);
+                this.link.sendToPlayer(playerId, ["m", me, type, data]);
             } else {
-                this.link.sendToAll(["m", me, type, data], undefined, `["m",${me},${typeJson},${dataJson}]`);
+                this.link.sendToAll(["m", me, type, data]);
             }
             return;
         }
-        const frame = kind === "to" ? ["to", playerId, type, data] : [kind, type, data];
-        if (this.connected) return this.link.sendToHost(frame, text);
+        const frame = kind === "to" ? ["to", playerId ?? null, type, data] : [kind, type, data];
+        if (this.connected) return this.link.sendToHost(frame);
         // Not connected yet: kept and sent when the first connection opens. Lost the host: dropped.
-        if (!this.started && this.waitingFrames.length < GameFuseP2PSession.BUFFERED_MESSAGES_MAX) this.waitingFrames.push(JSON.parse(text));
+        if (!this.started && this.waitingFrames.length < GameFuseP2PSession.BUFFERED_MESSAGES_MAX) this.waitingFrames.push(frame);
     }
 
     // How many bytes the text is as UTF-8, or for short text a number it is certainly under
@@ -212,7 +204,7 @@ class GameFuseP2PSession {
         this.state = state;
         this.stateBytesAtMost = GameFuseP2PSession.bytes(json, GameFuseP2PSession.MESSAGE_MAX_BYTES);
         this.version += 1;
-        this.link.sendToAll(["s", this.version, state], undefined, `["s",${this.version},${json}]`);
+        this.link.sendToAll(["s", this.version, state]);
         this.emit("state", state, null);
     }
 
@@ -234,7 +226,7 @@ class GameFuseP2PSession {
         this.state = state;
         this.stateBytesAtMost = atMost;
         this.version += 1;
-        this.link.sendToAll(["d", this.version, patch], undefined, `["d",${this.version},${json}]`);
+        this.link.sendToAll(["d", this.version, patch]);
         this.emit("state", state, patch);
     }
 
@@ -280,7 +272,6 @@ class GameFuseP2PSession {
         players = players.map(({ id, name, seat, connected, options }) => ({ id, name, seat, connected: connected === true, options: options ?? {} }));
         if (JSON.stringify(players) === JSON.stringify(this.players)) return;
         this.players = players;
-        if (this.isHost && this.link.usesPlayerFrames) this.link.sendToAll(["p", players]);
         if (players.length > 1) this.settled();
         this.emit("players", players);
     }
@@ -301,7 +292,6 @@ class GameFuseP2PSession {
             const waiting = this.waitingFrames;
             this.waitingFrames = [];
             for (const frame of waiting) this.hostReceives(this.me.id, frame);
-            if (this.round && this.link.usesPlayerFrames) this.link.sendToAll(["round", GameFuseP2PSession.roundFrame(this.round)]);
         } else if (before !== null && before === this.me?.id) {
             this.connected = false; // no longer the host: a client again, until the link says it is connected
         }
@@ -322,7 +312,7 @@ class GameFuseP2PSession {
         }
     }
 
-    // Lost the host (or, on relay, the multiplayer server).
+    // Lost the connection to the multiplayer server.
     linkDown() {
         if (this.closed) return;
         if (!this.isHost) this.connected = false;
@@ -335,30 +325,13 @@ class GameFuseP2PSession {
     // The host: this player can now be sent to. They get the whole state.
     linkPeerUp(playerId) {
         if (this.closed || !this.isHost) return;
-        if (this.link.usesPlayerFrames) {
-            this.link.sendToPlayer(playerId, ["p", this.players]);
-            this.link.sendToPlayer(playerId, ["round", GameFuseP2PSession.roundFrame(this.round)]);
-        }
         this.link.sendToPlayer(playerId, ["s", this.version, this.state]);
-    }
-
-    // The host: this player is in the room, but their connection to the host has not opened.
-    linkConnectFailed(playerId) {
-        if (this.closed || !this.isHost) return;
-        this.emit("connect_failed", this.player(playerId));
     }
 
     linkRound(round) {
         if (this.closed || !round || JSON.stringify(round) === JSON.stringify(this.round)) return;
         this.round = round;
-        // Clients do not ask GameFuse anything while they are connected: the host tells them.
-        if (this.isHost && this.link.usesPlayerFrames) this.link.sendToAll(["round", GameFuseP2PSession.roundFrame(round)]);
         this.emit("round", round);
-    }
-
-    // The round as it travels in a "round" frame (and as GameFuse gives it).
-    static roundFrame(round) {
-        return round ? { multiplayer_game_round_id: round.multiplayerGameRoundId, game_round_ids: round.gameRoundIds } : null;
     }
 
     linkFrame(fromId, frame) {
@@ -400,13 +373,6 @@ class GameFuseP2PSession {
     clientReceives(frame) {
         if (frame[0] === "m") {
             this.emit("message", frame[2], frame[3], this.player(frame[1]));
-        } else if (frame[0] === "p") {
-            if (this.link.usesPlayerFrames && Array.isArray(frame[1])) this.linkPlayers(frame[1]);
-        } else if (frame[0] === "round") {
-            const round = frame[1];
-            if (this.link.usesPlayerFrames && GameFuseP2PSession.isObject(round)) {
-                this.linkRound({ multiplayerGameRoundId: round.multiplayer_game_round_id, gameRoundIds: round.game_round_ids });
-            }
         } else if (frame[0] === "s") {
             this.version = frame[1];
             this.state = frame[2];
@@ -463,543 +429,13 @@ class GameFuseP2PSession {
     }
 }
 
-// ---- The direct link ----------------------------------------------------------------------------
-// WebRTC data channels in a star: each client has one connection, to the host. The client offers,
-// the host answers; offers and answers travel through GameFuse in the `sync` call, which is also
-// how GameFuse is told who is connected and that a host is lost. A player calls it while connecting,
-// while its room still takes players, and after a connection drops: once everyone is connected and
-// the room is locked, nobody calls GameFuse until the match ends.
-
-class GameFuseP2PDirectLink {
-    static get GATHER_MS() { return 3000; }          // how long to wait for this side's addresses
-    static get CONNECT_MS() { return 15000; }        // one try at connecting to the host
-    static get CONNECT_TRIES() { return 3; }
-    static get DISCONNECTED_MS() { return 5000; }    // a connection may be 'disconnected' this long
-    static get LOST_MS() { return 30000; }           // how long to try to get back after losing the host
-    static get GOODBYE_MS() { return 500; }          // a connection stays open this long after a 'bye' is sent on it
-    static get CONNECT_FAILED_MS() { return 20000; } // the host: a player in the room this long and not connected is told to the game
-    static get NO_CONNECTION() { return "Could not connect to the host. Some networks block direct connections."; }
-    static get NO_MATCH() { return "No one is online right now. Try again later."; }
-
-    // p2p: the GameFuseP2PMultiplayer. room: the room object GameFuse answered the join with.
-    constructor(p2p, session, room, { PeerConnection, iceServers, sync, waitSeconds }) {
-        this.usesPlayerFrames = true;
-        this.p2p = p2p;
-        this.session = session;
-        this.roomId = room.id;
-        this.room = null;
-        this.firstRoom = room;
-        this.PeerConnection = PeerConnection;
-        this.iceServers = iceServers;
-        this.times = { fast_ms: 1000, open_ms: 2000, idle_ms: 5000, ...(sync ?? {}) };
-        this.waitSeconds = waitSeconds;      // a queue session alone this long closes with 'no_match'; null otherwise
-
-        this.hosting = false;
-        this.peers = new Map();    // the host: player id -> { id, pc, channel, open }
-        this.connection = null;    // a client: { pc, channel, hostId, epoch, open, answered, timer }
-        this.tries = 0;            // tries at connecting to this host, in a row
-        this.lost = null;          // a client that lost the host: { at, epoch }
-        this.outbox = [];          // signals to send with the next sync
-        this.toldConnected = null; // the host: the list of connected players GameFuse last took (null: none yet)
-        this.waitingFor = new Map(); // the host: player id -> { timer, told }, the players in the room who are not connected
-        this.syncing = false;
-        this.syncAgain = false;
-        this.failingSince = null;
-        this.stopped = false;
-        this.leaving = false;
-    }
-
-    start() {
-        const room = this.firstRoom;
-        this.session.code = room.code;
-        this.session.me = room.me;
-        if (this.waitSeconds !== null) {
-            this.waitTimer = setTimeout(() => {
-                if (this.stopped || this.room.players.length > 1) return;
-                this.leave();
-                this.session.linkClosed("no_match", GameFuseP2PDirectLink.NO_MATCH);
-            }, this.waitSeconds * 1000);
-        }
-        this.applyRoom(room);
-        this.scheduleSync();
-    }
-
-    // ---- the room, as GameFuse last described it ---------------------------------------------
-
-    applyRoom(room) {
-        if (this.stopped || !room) return;
-        if (room.status === "closed") return this.session.linkClosed("ended");
-        const me = this.session.me.id;
-        if (!room.players.some((player) => player.id === me)) return this.session.linkClosed("lost");
-        this.room = room;
-        if (room.round) {
-            this.session.linkRound({ multiplayerGameRoundId: room.round.multiplayer_game_round_id, gameRoundIds: room.round.game_round_ids });
-        }
-
-        if (room.host_id === me) {
-            if (!this.hosting) {
-                // I am the host (from the start, or after a change): wait for the others' offers.
-                this.dropConnection();
-                this.hosting = true;
-                this.toldConnected = null;
-                this.lost = null;
-                this.reportPlayers();
-                this.session.linkHost(me);
-                this.session.linkUp();
-            } else {
-                for (const id of [...this.peers.keys()]) {
-                    if (!room.players.some((player) => player.id === id)) this.closePeer(id);
-                }
-                this.reportPlayers();
-            }
-            this.watchWaiting();
-            return;
-        }
-
-        if (this.hosting) {
-            // No longer the host: close every connection and carry on as a client.
-            this.hosting = false;
-            for (const id of [...this.peers.keys()]) this.closePeer(id);
-            this.watchWaiting();
-            this.tries = 0;
-            this.loseHost(false);
-        }
-        const connection = this.connection;
-        if (connection && (connection.hostId !== room.host_id || connection.epoch !== room.epoch)) {
-            // The host changed under an open connection, or under a try at connecting.
-            if (connection.open) this.loseHost(false);
-            this.dropConnection();
-            this.tries = 0;
-        }
-        this.reportPlayers();
-        this.session.linkHost(room.host_id);
-        if (!this.connection) this.connect();
-    }
-
-    // The host says who is connected; a client that is not connected goes by what GameFuse knows.
-    reportPlayers() {
-        if (!this.hosting && this.connection?.open) return; // the host's list (frame "p") is the one to use
-        const me = this.session.me.id;
-        this.session.linkPlayers(this.room.players.map((player) => ({
-            id: player.id,
-            name: player.name,
-            seat: player.seat,
-            connected: this.hosting ? player.id === me || this.peers.get(player.id)?.open === true : player.present === true,
-            options: player.options,
-        })));
-    }
-
-    // ---- sync: signals, who is connected, a lost host ---------------------------------------------
-
-    // The host: the ids of the players whose connection to it is open, in order.
-    connectedIds() {
-        return [...this.peers.values()].filter((peer) => peer.open).map((peer) => peer.id).sort((a, b) => a - b);
-    }
-
-    // Whether there is anything to call GameFuse for.
-    // A client: only while it has no open connection to the host.
-    // The host: while the room still takes players, or a player in it is not connected, or GameFuse
-    // has not yet taken the list of who is connected.
-    needsSync() {
-        if (this.outbox.length > 0) return true;
-        if (!this.hosting) return !this.connection?.open;
-        const me = this.session.me.id;
-        if (this.room.status === "open") return true;
-        if (this.room.players.some((player) => player.id !== me && this.peers.get(player.id)?.open !== true)) return true;
-        return this.toldConnected !== this.connectedIds().join(",");
-    }
-
-    interval() {
-        if (!this.hosting) return this.times.fast_ms;
-        // A host with a player on their way in answers them quickly.
-        const me = this.session.me.id;
-        if (this.room.players.some((player) => player.id !== me && player.present && this.peers.get(player.id)?.open !== true)) return this.times.fast_ms;
-        return this.times.open_ms;
-    }
-
-    scheduleSync() {
-        clearTimeout(this.syncTimer);
-        if (!this.stopped && this.needsSync()) this.syncTimer = setTimeout(() => this.sync(), this.interval());
-    }
-
-    syncNow() {
-        if (this.syncing) {
-            this.syncAgain = true;
-            return;
-        }
-        clearTimeout(this.syncTimer);
-        this.sync();
-    }
-
-    signal(to, data) {
-        this.outbox.push({ to, data });
-        this.syncNow();
-    }
-
-    async sync() {
-        if (this.stopped || this.syncing) return;
-        this.syncing = true;
-        this.syncAgain = false;
-        const signals = this.outbox.splice(0, 10);
-        const body = {};
-        if (signals.length > 0) body.signals = signals;
-        const connected = this.hosting ? this.connectedIds() : null;
-        if (connected) body.connected = connected;
-        if (!this.hosting && this.lost && this.lost.epoch === this.room.epoch) {
-            body.host_lost = true;
-            body.epoch = this.lost.epoch;
-        }
-        let answer = null;
-        try {
-            answer = await this.p2p.api("POST", `/rooms/${this.roomId}/sync`, body);
-        } catch { /* could not reach GameFuse: try again below */ }
-        this.syncing = false;
-        if (this.stopped) return;
-
-        let failed = false;
-        if (answer?.ok) {
-            this.failingSince = null;
-            if (connected && this.hosting) this.toldConnected = connected.join(",");
-            this.applyRoom(answer.body.room);
-            for (const signal of answer.body.signals ?? []) {
-                if (!this.stopped) this.receiveSignal(signal);
-            }
-        } else if (answer && answer.status === 404) {
-            // No longer in the room. A room that is closed was ended by the host.
-            const room = answer.body.room;
-            if (room?.status === "closed" && room.close_reason === "ended") return this.session.linkClosed("ended");
-            // A kicked player is told why in a 'bye' on the connection. GameFuse can say they are out
-            // just before it arrives, so an open connection gets a moment to deliver it.
-            if (!this.connection?.open) return this.session.linkClosed("lost");
-            this.goneTimer ??= setTimeout(() => this.session.linkClosed("lost"), GameFuseP2PDirectLink.GOODBYE_MS * 2);
-            return undefined;
-        } else if (answer && answer.status >= 400 && answer.status < 500 && answer.status !== 429) {
-            // GameFuse refuses this player (the game was disabled, the token is no longer good): trying again will not help.
-            return this.session.linkClosed("lost", answer.body.error ?? `GameFuse refused this player (${answer.status}).`);
-        } else {
-            failed = true;
-            this.outbox.unshift(...signals);
-            this.failingSince ??= Date.now();
-            if (Date.now() - this.failingSince > GameFuseP2PDirectLink.LOST_MS) return this.session.linkClosed("lost", "Lost the connection to GameFuse.");
-        }
-        if (this.stopped) return;
-        if (!this.hosting && this.lost && Date.now() - this.lost.at > GameFuseP2PDirectLink.LOST_MS) {
-            return this.session.linkClosed("lost", GameFuseP2PDirectLink.NO_CONNECTION);
-        }
-        if (!failed && (this.syncAgain || this.outbox.length > 0)) this.sync();
-        else this.scheduleSync();
-    }
-
-    receiveSignal(signal) {
-        const data = signal?.data;
-        if (!data || data.epoch !== this.room.epoch) return; // from before a host change
-        if (data.t === "offer") {
-            if (this.hosting) this.answer(signal.from, data);
-        } else if (data.t === "answer") {
-            const connection = this.connection;
-            if (!connection || connection.hostId !== signal.from || connection.answered) return;
-            if (data.id !== undefined && data.id !== connection.offerId) return; // the answer to an older offer
-            connection.answered = true;
-            Promise.resolve()
-                .then(() => connection.pc.setRemoteDescription({ type: "answer", sdp: data.sdp }))
-                .catch(() => {}); // a bad answer: the try times out and the next one starts
-        }
-    }
-
-    // Resolves when this side knows its addresses, or after 3 s with what it has.
-    gathered(pc) {
-        return new Promise((resolve) => {
-            if (pc.iceGatheringState === "complete") return resolve();
-            const timer = setTimeout(resolve, GameFuseP2PDirectLink.GATHER_MS);
-            pc.onicegatheringstatechange = () => {
-                if (pc.iceGatheringState !== "complete") return;
-                clearTimeout(timer);
-                resolve();
-            };
-        });
-    }
-
-    // ---- a client's connection to the host ---------------------------------------------------
-
-    async connect() {
-        this.dropConnection();
-        if (!this.lost && this.tries >= GameFuseP2PDirectLink.CONNECT_TRIES) {
-            return this.session.linkClosed("lost", GameFuseP2PDirectLink.NO_CONNECTION);
-        }
-        this.tries += 1;
-        const connection = { hostId: this.room.host_id, epoch: this.room.epoch, open: false, answered: false, offerId: GameFuseP2PDirectLink.newId() };
-        this.connection = connection;
-        connection.timer = setTimeout(() => {
-            if (this.connection === connection && !connection.open) this.connect();
-        }, GameFuseP2PDirectLink.CONNECT_MS);
-        try {
-            const pc = new this.PeerConnection({ iceServers: this.iceServers });
-            connection.pc = pc;
-            const channel = pc.createDataChannel("gf"); // reliable and ordered, the defaults
-            connection.channel = channel;
-            channel.onopen = () => {
-                if (this.connection !== connection || connection.open) return;
-                connection.open = true;
-                clearTimeout(connection.timer);
-                this.tries = 0;
-                this.lost = null;
-                this.session.linkUp();
-                this.scheduleSync(); // connected: this stops the calls to GameFuse
-            };
-            channel.onmessage = (event) => {
-                if (this.connection === connection) this.session.linkFrame(connection.hostId, GameFuseP2PDirectLink.parse(event.data));
-            };
-            channel.onclose = () => this.connectionEnded(connection);
-            pc.onconnectionstatechange = () => this.watch(pc, () => this.connectionEnded(connection));
-            await pc.setLocalDescription(await pc.createOffer());
-            await this.gathered(pc);
-            if (this.connection !== connection || this.stopped) return;
-            this.signal(connection.hostId, { t: "offer", sdp: pc.localDescription.sdp, epoch: connection.epoch, id: connection.offerId });
-        } catch (error) {
-            // Could not even make the offer: the timer above tries again.
-            console.warn?.(`GameFuseP2PMultiplayer: could not start a connection to the host (${error?.message ?? error}).`);
-        }
-    }
-
-    // Calls ended() when the connection has failed, or has been 'disconnected' for 5 s.
-    watch(pc, ended) {
-        clearTimeout(pc.gfDisconnectedTimer);
-        if (pc.connectionState === "failed") ended();
-        else if (pc.connectionState === "disconnected") {
-            pc.gfDisconnectedTimer = setTimeout(() => { if (pc.connectionState === "disconnected") ended(); }, GameFuseP2PDirectLink.DISCONNECTED_MS);
-        }
-    }
-
-    // The connection to the host closed and no 'bye' came first (a 'bye' closes the session).
-    connectionEnded(connection) {
-        if (this.stopped || this.connection !== connection || !connection.open) return;
-        this.dropConnection();
-        this.loseHost(true);
-        this.syncNow(); // says the host is lost; the answer says who the host is now, and connect() follows
-    }
-
-    // report: the connection itself went (GameFuse is told, so it can change the host), as against
-    // GameFuse saying that the host changed.
-    loseHost(report) {
-        if (!this.lost) this.lost = { at: Date.now(), epoch: report ? this.room.epoch : null };
-        this.session.linkDown();
-    }
-
-    dropConnection() {
-        const connection = this.connection;
-        this.connection = null;
-        if (!connection) return;
-        clearTimeout(connection.timer);
-        GameFuseP2PDirectLink.closePc(connection.pc, connection.channel);
-    }
-
-    // ---- the host's connections to the clients -------------------------------------------------
-
-    async answer(fromId, data) {
-        if (!this.room.players.some((player) => player.id === fromId) || fromId === this.session.me.id) return;
-        this.closePeer(fromId); // a new offer replaces an older connection
-        const peer = { id: fromId, pc: null, channel: null, open: false };
-        this.peers.set(fromId, peer);
-        try {
-            const pc = new this.PeerConnection({ iceServers: this.iceServers });
-            peer.pc = pc;
-            pc.ondatachannel = (event) => {
-                const channel = event.channel;
-                if (channel.label !== "gf" || this.peers.get(fromId) !== peer) return;
-                peer.channel = channel;
-                const opened = () => {
-                    if (this.peers.get(fromId) !== peer || peer.open) return;
-                    peer.open = true;
-                    this.watchWaiting();
-                    this.reportPlayers();
-                    this.session.linkPeerUp(fromId);
-                    this.syncNow(); // GameFuse is told who is connected
-                };
-                channel.onopen = opened;
-                channel.onmessage = (message) => {
-                    if (this.peers.get(fromId) === peer) this.session.linkFrame(fromId, GameFuseP2PDirectLink.parse(message.data));
-                };
-                channel.onclose = () => this.peerEnded(peer);
-                if (channel.readyState === "open") opened();
-            };
-            pc.onconnectionstatechange = () => this.watch(pc, () => this.peerEnded(peer));
-            await pc.setRemoteDescription({ type: "offer", sdp: data.sdp });
-            await pc.setLocalDescription(await pc.createAnswer());
-            await this.gathered(pc);
-            if (this.stopped || this.peers.get(fromId) !== peer) return;
-            this.signal(fromId, { t: "answer", sdp: pc.localDescription.sdp, epoch: data.epoch, id: data.id });
-        } catch (error) {
-            console.warn?.(`GameFuseP2PMultiplayer: could not answer a player's connection (${error?.message ?? error}).`);
-            if (this.peers.get(fromId) === peer) this.closePeer(fromId);
-        }
-    }
-
-    peerEnded(peer) {
-        if (this.stopped || this.peers.get(peer.id) !== peer) return;
-        this.closePeer(peer.id);
-        if (this.hosting) this.reportPlayers();
-        this.watchWaiting();
-        this.syncNow(); // the calls to GameFuse start again: it is how this player's new offer comes in
-    }
-
-    // The host: starts a 20 s clock for each player who is in the room and present but not connected,
-    // and stops it when they connect, go, or are no longer present. When it runs out the game is told
-    // ('connect_failed'), once: again only if they connected after that and are then stuck again.
-    watchWaiting() {
-        const me = this.session.me.id;
-        const players = this.hosting && !this.stopped ? this.room.players : [];
-        for (const [id, waiting] of [...this.waitingFor]) {
-            const player = players.find((one) => one.id === id);
-            const open = this.peers.get(id)?.open === true;
-            if (player && !open && (player.present || waiting.told)) continue;
-            clearTimeout(waiting.timer);
-            this.waitingFor.delete(id);
-        }
-        for (const player of players) {
-            if (player.id === me || !player.present || this.waitingFor.has(player.id) || this.peers.get(player.id)?.open === true) continue;
-            const waiting = { told: false, timer: null };
-            waiting.timer = setTimeout(() => {
-                if (this.stopped || !this.hosting || this.waitingFor.get(player.id) !== waiting) return;
-                waiting.told = true;
-                this.session.linkConnectFailed(player.id);
-            }, GameFuseP2PDirectLink.CONNECT_FAILED_MS);
-            this.waitingFor.set(player.id, waiting);
-        }
-    }
-
-    // later: leave the connection open a moment, so a 'bye' just sent on it arrives.
-    closePeer(id, later = false) {
-        const peer = this.peers.get(id);
-        if (!peer) return;
-        this.peers.delete(id);
-        if (later) {
-            GameFuseP2PDirectLink.silence(peer.pc, peer.channel);
-            setTimeout(() => GameFuseP2PDirectLink.closePc(peer.pc, peer.channel), GameFuseP2PDirectLink.GOODBYE_MS);
-        } else {
-            GameFuseP2PDirectLink.closePc(peer.pc, peer.channel);
-        }
-    }
-
-    static silence(pc, channel) {
-        if (channel) channel.onopen = channel.onmessage = channel.onclose = null;
-        if (pc) {
-            clearTimeout(pc.gfDisconnectedTimer);
-            pc.onconnectionstatechange = pc.onicegatheringstatechange = pc.ondatachannel = null;
-        }
-    }
-
-    static closePc(pc, channel) {
-        GameFuseP2PDirectLink.silence(pc, channel);
-        try { channel?.close(); } catch { /* already closed */ }
-        try { pc?.close(); } catch { /* already closed */ }
-    }
-
-    static newId() {
-        return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-    }
-
-    // A frame's text as a value; null for one that is not JSON, or is over 64 KB (not read at all).
-    static parse(data) {
-        try {
-            if (typeof data !== "string") return null;
-            const most = GameFuseP2PSession.FRAME_MAX_BYTES;
-            if (data.length > most || GameFuseP2PSession.bytes(data, most) > most) return null;
-            return JSON.parse(data);
-        } catch {
-            return null;
-        }
-    }
-
-    // ---- what the session asks of the link -----------------------------------------------------
-
-    // text: the frame already written as JSON, when the caller has it.
-    sendToHost(frame, text) {
-        const connection = this.connection;
-        if (connection?.open) this.sendOn(connection.channel, text ?? frame);
-    }
-
-    sendToPlayer(playerId, frame, text) {
-        const peer = this.peers.get(playerId);
-        if (peer?.open) this.sendOn(peer.channel, text ?? frame);
-    }
-
-    sendToAll(frame, exceptId, text) {
-        text ??= JSON.stringify(frame);
-        for (const peer of this.peers.values()) {
-            if (peer.open && peer.id !== exceptId) this.sendOn(peer.channel, text);
-        }
-    }
-
-    sendOn(channel, frame) {
-        try {
-            if (channel.readyState === "open") channel.send(typeof frame === "string" ? frame : JSON.stringify(frame));
-        } catch { /* the channel is closing: its close is handled where it is watched */ }
-    }
-
-    async hostCall(action, body) {
-        const answer = await this.p2p.api("POST", `/rooms/${this.roomId}/${action}`, body);
-        if (!answer.ok) throw GameFuseP2PMultiplayer.error(answer, `GameFuse refused to ${action} (${answer.status}).`);
-        return answer.body.room;
-    }
-
-    async lock() {
-        this.applyRoom(await this.hostCall("lock"));
-        this.scheduleSync();
-    }
-
-    // The player is told first, on the connection, so they hear 'kicked' and not a lost connection.
-    async kick(playerId, reason) {
-        this.sendToPlayer(playerId, ["bye", "kicked", reason]);
-        this.closePeer(playerId, true);
-        this.applyRoom(await this.hostCall("kick", { user_id: playerId }));
-        this.scheduleSync();
-    }
-
-    // GameFuse first: the players are told 'ended' only once the results are saved. If the call
-    // fails this throws and the session stays open, so the game can try again.
-
-    async end({ results, metadata }) {
-        await this.hostCall("end", {
-            results: results?.map((result) => ({ user_id: result.userId, score: result.score, place: result.place, metadata: result.metadata })),
-            metadata,
-        });
-        this.sendToAll(["bye", "ended", ""]);
-        for (const id of [...this.peers.keys()]) this.closePeer(id, true);
-        this.session.linkClosed("ended");
-    }
-
-    // Tells GameFuse first, so that players who then see the connection close find the new host at once.
-    leave() {
-        if (this.leaving) return;
-        this.leaving = true;
-        const close = () => this.closeConnections();
-        this.stop();
-        this.p2p.api("POST", `/rooms/${this.roomId}/leave`).then(close, close);
-    }
-
-    // Stops syncing and closes every connection, without telling anyone.
-    stop() {
-        this.stopped = true;
-        clearTimeout(this.syncTimer);
-        clearTimeout(this.waitTimer);
-        clearTimeout(this.goneTimer);
-        this.watchWaiting(); // stopped: this stops every clock
-        if (!this.leaving) this.closeConnections();
-    }
-
-    closeConnections() {
-        this.dropConnection();
-        for (const id of [...this.peers.keys()]) this.closePeer(id);
-    }
-}
-
-// ---- The relay link -------------------------------------------------------------------------------
-// The same frames, inside 'r' messages of a GameFuseRoom whose room code is GameFuse's built-in relay.
+// ---- The link to the multiplayer server -----------------------------------------------------------
+// The frames travel inside 'r' messages of a GameFuseRoom whose room code is GameFuse's built-in relay,
+// which only forwards them.
 // The multiplayer server says who the host is ('host'), makes the round ('round') and does lock, kick and end.
 
 class GameFuseP2PRelayLink {
     constructor(session, room) {
-        this.usesPlayerFrames = false; // the player list is the room's own
         this.session = session;
         this.room = room;              // a GameFuseRoom
         this.connected = new Set();    // ids of the players connected at the last list
@@ -1083,22 +519,21 @@ class GameFuseP2PRelayLink {
 class GameFuseP2PMultiplayer {
     static get WAIT_SECONDS() { return 180; }
     static get RELAY_HOST_TIMEOUT_MS() { return 10000; }
+    static get MAX_PLAYERS() { return 32; }
+
+    static get NO_MATCH() { return "No one is online right now. Try again later."; }
 
     // gameId, gameToken: the same values the rest of the GameFuse SDK uses. Leave them out after
     //   GameFuse.setUpGame(...) has finished and the ones it was set up with are used.
     // apiUrl (optional, default https://gamefuse.co): only for pointing at another GameFuse.
-    // iceServers (optional): your own list for direct connections, for example with a TURN server.
-    //   By default the list GameFuse gives is used.
-    // RTCPeerConnection (optional): the class to make direct connections with, where there is no built-in one.
-    // Once the players of a match are connected and its room is full or locked, nobody calls GameFuse
-    //   until the host ends the match: game data only travels between the players.
-    // waitSeconds (default 180): a joinQueue session that is still alone after this long closes with 'no_match'
-    //   (direct; on relay the multiplayer server does this after 180 seconds).
-    // autoReconnect (relay only, default true), fetch, WebSocket, localStorage, sessionStorage: as in GameFuseMultiplayer.
-    constructor({ apiUrl, gameId, gameToken, iceServers, RTCPeerConnection, waitSeconds = GameFuseP2PMultiplayer.WAIT_SECONDS, autoReconnect = true, fetch, WebSocket, localStorage, sessionStorage } = {}) {
+    // waitSeconds (default 180): a joinQueue session that is still alone after this long closes with 'no_match'.
+    // autoReconnect (default true), fetch, WebSocket, localStorage, sessionStorage: as in GameFuseMultiplayer.
+    // Anything else is ignored. That includes iceServers and RTCPeerConnection, which older versions took
+    //   for connecting players straight to each other: game code that still passes them keeps working.
+    constructor({ apiUrl, gameId, gameToken, waitSeconds = GameFuseP2PMultiplayer.WAIT_SECONDS, autoReconnect = true, fetch, WebSocket, localStorage, sessionStorage } = {}) {
         const Multiplayer = GameFuseP2PMultiplayer.multiplayerClass();
         try {
-            // Signing in, guests and the relay setup are the multiplayer client's.
+            // Signing in, guests and the connection to the multiplayer server are the multiplayer client's.
             this.multiplayer = new Multiplayer({ apiUrl, gameId, gameToken, autoReconnect, fetch, WebSocket, localStorage, sessionStorage });
         } catch (error) {
             throw new Error(String(error?.message ?? error).replace(/GameFuseMultiplayer/g, "GameFuseP2PMultiplayer"));
@@ -1107,8 +542,6 @@ class GameFuseP2PMultiplayer {
         this.gameId = this.multiplayer.gameId;
         this.gameToken = this.multiplayer.gameToken;
         this.fetch = this.multiplayer.fetch;
-        this.iceServers = iceServers;
-        this.RTCPeerConnection = RTCPeerConnection;
         this.waitSeconds = waitSeconds;
         this.queueJoin = null;         // a joinQueue that has not answered yet: { cancelled }
         this.waitingSession = null;    // a joinQueue session nobody else has joined yet
@@ -1143,27 +576,33 @@ class GameFuseP2PMultiplayer {
     // Joins the oldest waiting room of this queue with the same clientVersion and maxPlayers, or opens
     // one and waits in it as the host. Resolves with the session as soon as you are in the room; the
     // 'players' event says when the others arrive.
-    // { maxPlayers (2 to 16, or 2 to 32 on relay; default 2), clientVersion, options (what the other players see on you) }
-    // Rejects with error.code: 'cancelled' after p2p.leaveQueue(), 'no_direct' when this game is set to P2P
-    // and there is no RTCPeerConnection here, or a reason GameFuse gave ('not_enabled', 'wrong_setup',
-    // 'country_not_allowed', 'plan_limit', 'busy', 'no_match').
+    // { maxPlayers (2 to 32, default 2), clientVersion, options (what the other players see on you) }
+    // Rejects with error.code: 'cancelled' after p2p.leaveQueue(), or a reason GameFuse gave
+    // ('not_enabled', 'wrong_setup', 'country_not_allowed', 'busy', 'no_match').
     async joinQueue(queue, { maxPlayers = 2, clientVersion, options = {} } = {}) {
         if (typeof queue !== "string" || queue === "") throw new Error("p2p.joinQueue: the queue name must be a non-empty string, for example p2p.joinQueue(\"1v1\").");
         const joining = { cancelled: false };
         this.queueJoin = joining;
         const cancelled = () => Object.assign(new Error("You left the queue."), { code: "cancelled" });
         try {
-            const session = await this.join(joining, {
-                direct: () => ["/queue", { queue, client_version: clientVersion === undefined ? undefined : String(clientVersion), max_players: maxPlayers, options }],
-                relay: () => this.multiplayer.joinQueue(queue, { ...options, maxPlayers, clientVersion: `${clientVersion ?? ""}#${maxPlayers}` }),
-            }, { maxPlayers, options });
+            // The size is part of the version, so only rooms of the same size match.
+            const session = await this.join(joining, () => this.multiplayer.joinQueue(queue, { ...options, maxPlayers, clientVersion: `${clientVersion ?? ""}#${maxPlayers}` }), { maxPlayers, options });
             if (joining.cancelled) {
                 session.leave();
                 throw cancelled();
             }
             if (!session.closed && session.players.length < 2) {
                 this.waitingSession = session;
-                session.onSettled = () => { if (this.waitingSession === session) this.waitingSession = null; };
+                // Still alone after waitSeconds: leave, and tell the game nobody is online.
+                const timer = this.waitSeconds > 0 && Number.isFinite(this.waitSeconds) ? setTimeout(() => {
+                    if (session.closed || session.players.length > 1) return;
+                    session.link.leave();
+                    session.close("no_match", GameFuseP2PMultiplayer.NO_MATCH);
+                }, this.waitSeconds * 1000) : null;
+                session.onSettled = () => {
+                    clearTimeout(timer);
+                    if (this.waitingSession === session) this.waitingSession = null;
+                };
             }
             return session;
         } catch (error) {
@@ -1185,25 +624,20 @@ class GameFuseP2PMultiplayer {
     }
 
     // Opens a private room with this player as the host. Share session.code so friends can joinRoom(code).
-    // { maxPlayers (2 to 16, default 2), options }
+    // { maxPlayers (2 to 32, default 2), options }
     createRoom({ maxPlayers = 2, options = {} } = {}) {
-        return this.join(null, {
-            direct: () => ["/rooms", { max_players: maxPlayers, options }],
-            relay: () => this.multiplayer.createRoom({ ...options, maxPlayers }),
-        }, { maxPlayers, options });
+        return this.join(null, () => this.multiplayer.createRoom({ ...options, maxPlayers }), { maxPlayers, options });
     }
 
     // Joins a friend's room by its code. Rejects with error.code 'not_found' or 'full'.
     joinRoom(code, { options = {} } = {}) {
-        return this.join(null, {
-            direct: () => ["/rooms/join", { code, options }],
-            relay: () => this.multiplayer.joinRoom(code, options),
-        }, { options });
+        return this.join(null, () => this.multiplayer.joinRoom(code, options), { options });
     }
 
     // ---- inside ------------------------------------------------------------------------
 
-    // How the game is set up: { enabled, kind, transport: 'direct' | 'relay' | null, ice_servers, max_players, sync }
+    // How the game is set up: { enabled, kind, transport: 'relay' | null, max_players, ... }.
+    // Throws unless the game is set to P2P Multiplayer (transport 'relay').
     async config() {
         if (!this.token) {
             throw new Error("Sign in before joining: call `await p2p.signInAsGuest()` or `p2p.useToken(authenticationToken)`.");
@@ -1217,44 +651,29 @@ class GameFuseP2PMultiplayer {
         }
         if (!answer.ok) throw GameFuseP2PMultiplayer.error(answer, `GameFuse refused to say how this game's multiplayer is set up (${answer.status}).`);
         const config = answer.body;
-        if (config.transport !== "direct" && config.transport !== "relay") {
+        if (config.transport === null || config.transport === undefined) {
             if (!config.enabled) {
                 throw Object.assign(new Error("Multiplayer is not turned on for this game. Turn it on in the GameFuse dashboard, on the game's Multiplayer tab."), { code: "not_enabled" });
             }
-            throw Object.assign(new Error("This game is not set up for P2P Multiplayer. Choose P2P or relay on the game's Multiplayer tab, or use GameFuseMultiplayer for room code on GameFuse's servers."), { code: "wrong_setup" });
+            throw Object.assign(new Error("This game is not set up for P2P Multiplayer. Choose P2P Multiplayer on the game's Multiplayer tab, or use GameFuseMultiplayer for room code on GameFuse's servers."), { code: "wrong_setup" });
+        }
+        if (config.transport !== "relay") {
+            // GameFuse only answers 'relay'. Anything else is a way of connecting this SDK does not have: nothing is tried.
+            throw Object.assign(new Error(`GameFuse says this game's P2P Multiplayer connects players by "${config.transport}", which this version of the GameFuse SDK cannot do. Open the game's Multiplayer tab and choose P2P Multiplayer again, or update the SDK.`), { code: "wrong_setup" });
         }
         return config;
     }
 
-    async join(joining, how, { maxPlayers, options }) {
+    // joinRoom: the multiplayer client's call that gets this player into the room.
+    async join(joining, joinRoom, { maxPlayers, options }) {
         if (!GameFuseP2PSession.isObject(options)) throw new Error("The join options must be an object, for example { options: { skin: \"red\" } }.");
-        const config = await this.config();
-        if (joining?.cancelled) throw Object.assign(new Error("You left the queue."), { code: "cancelled" });
-        const most = config.transport === "relay" ? 32 : config.max_players ?? 16;
+        const most = GameFuseP2PMultiplayer.MAX_PLAYERS;
         if (maxPlayers !== undefined && !(Number.isInteger(maxPlayers) && maxPlayers >= 2 && maxPlayers <= most)) {
             throw new Error(`maxPlayers must be a whole number from 2 to ${most}.`);
         }
-        return config.transport === "relay" ? this.joinRelay(how.relay) : this.joinDirect(how.direct(), config, joining);
-    }
-
-    async joinDirect([path, body], config, joining) {
-        const PeerConnection = await this.peerConnectionClass();
-        const answer = await this.api("POST", path, body);
-        if (!answer.ok) throw GameFuseP2PMultiplayer.error(answer, `GameFuse refused the join (${answer.status}).`);
-        const room = answer.body.room;
-        if (joining?.cancelled) {
-            this.api("POST", `/rooms/${room.id}/leave`).catch(() => {});
-            throw Object.assign(new Error("You left the queue."), { code: "cancelled" });
-        }
-        const session = new GameFuseP2PSession("direct");
-        session.link = new GameFuseP2PDirectLink(this, session, room, {
-            PeerConnection,
-            iceServers: this.iceServers ?? config.ice_servers ?? [],
-            sync: config.sync,
-            waitSeconds: joining ? this.waitSeconds : null,
-        });
-        session.link.start();
-        return session;
+        await this.config(); // asked on every join, so a change on the Multiplayer tab is picked up by the next match
+        if (joining?.cancelled) throw Object.assign(new Error("You left the queue."), { code: "cancelled" });
+        return this.joinRelay(joinRoom);
     }
 
     async joinRelay(joinRoom) {
@@ -1286,51 +705,6 @@ class GameFuseP2PMultiplayer {
         return session;
     }
 
-    // RTCPeerConnection: the one passed in, the browser's, or node-datachannel's in Node.
-    async peerConnectionClass() {
-        if (this.RTCPeerConnection) return this.RTCPeerConnection;
-        if (typeof globalThis.RTCPeerConnection === "function") return globalThis.RTCPeerConnection;
-        let looked = "";    // where node-datachannel was looked for and not found
-        let broken = null;  // it was found, but loading it threw this
-        if (typeof process !== "undefined" && process.versions?.node) {
-            // The names are put together here so that a bundler for browsers does not go looking for them.
-            const name = ["node-datachannel", "polyfill"].join("/");
-            const take = (found) => { this.RTCPeerConnection = found.RTCPeerConnection ?? found.default?.RTCPeerConnection; };
-            try {
-                take(await import(name)); // from the SDK's own folder
-            } catch (error) {
-                // "Cannot find package 'node-datachannel'": not installed there. Anything else: it is there and did not load.
-                const missing = /^(ERR_)?MODULE_NOT_FOUND$/.test(String(error?.code)) && /Cannot find (package|module) ["']node-datachannel/.test(String(error?.message));
-                if (!missing) broken = error;
-                // The SDK folder sits beside the app (it is not inside the app's node_modules): look from the app's folder too.
-                let file = null;
-                let appFolder = null;
-                try {
-                    appFolder = process.cwd();
-                    const { createRequire } = await import(["node", "module"].join(":"));
-                    const { pathToFileURL } = await import(["node", "url"].join(":"));
-                    file = pathToFileURL(createRequire(pathToFileURL(`${appFolder}/`)).resolve(name)).href;
-                } catch { /* not installed there either */ }
-                if (file) {
-                    try {
-                        take(await import(file));
-                    } catch (second) {
-                        broken ??= second;
-                    }
-                }
-                const sdkFolder = typeof __dirname === "string" ? __dirname : null;
-                looked = ` It was looked for from the SDK's folder${sdkFolder ? ` (${sdkFolder})` : ""}${appFolder ? ` and from the folder the app was started in (${appFolder})` : ""}.`;
-            }
-        }
-        if (!this.RTCPeerConnection && broken) {
-            throw Object.assign(new Error(`GameFuseP2PMultiplayer found node-datachannel but could not load it: ${broken?.message ?? broken}. Run \`npm install node-datachannel\` again in your project, or pass { RTCPeerConnection } to the constructor. Or set the game to Relay for P2P on its Multiplayer tab, which needs none.`), { code: "no_direct" });
-        }
-        if (!this.RTCPeerConnection) {
-            throw Object.assign(new Error(`GameFuseP2PMultiplayer needs RTCPeerConnection to connect players directly. Browsers have it. In Node, run \`npm install node-datachannel\` in your project, or pass { RTCPeerConnection } to the constructor. Or set the game to Relay for P2P on its Multiplayer tab, which needs none.${looked}`), { code: "no_direct" });
-        }
-        return this.RTCPeerConnection;
-    }
-
     // One call to /api/v3/p2p as the signed-in player. Returns { ok, status, body }; only a failure to connect throws.
     async api(method, path, body) {
         const url = `${this.apiUrl}/api/v3/p2p${path}`;
@@ -1348,8 +722,8 @@ class GameFuseP2PMultiplayer {
         return { ok: response.ok, status: response.status, body: parsed ?? {} };
     }
 
-    // error.code: the reason word GameFuse gave ('not_enabled', 'wrong_setup', 'country_not_allowed', 'plan_limit',
-    // 'not_found', 'full', 'not_host', 'not_in_room'), or 'busy' when it is taking too many calls.
+    // error.code: the reason word GameFuse gave ('not_enabled', 'wrong_setup', 'country_not_allowed'),
+    // or 'busy' when it is taking too many calls.
     static error(answer, fallback) {
         const code = answer.body.reason ?? (answer.status === 429 ? "busy" : undefined);
         return Object.assign(new Error(answer.body.error ?? fallback), { code, status: answer.status });
@@ -1362,7 +736,6 @@ if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         GameFuseP2PMultiplayer,
         GameFuseP2PSession,
-        GameFuseP2PDirectLink,
         GameFuseP2PRelayLink,
     };
 }
